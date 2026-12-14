@@ -1445,6 +1445,7 @@ pub fn run() {
 
             // 自动更新：开关打开时后台定时检查并下载新版本（装不装由用户确认）
             crate::app_update::spawn_background_loop(app.handle().clone());
+            commands::device_sync::start();
 
             // 异常退出恢复 + 代理状态自动恢复
             let app_handle = app.handle().clone();
@@ -1894,7 +1895,10 @@ pub fn run() {
             commands::get_auto_failover_enabled,
             commands::set_auto_failover_enabled,
             // Usage statistics
-            commands::get_device_usage,
+            commands::device_sync::get_device_usage,
+            commands::device_sync::device_sync_status,
+            commands::device_sync::configure_device_sync,
+            commands::device_sync::sync_device_usage,
             commands::get_usage_summary,
             commands::get_session_usage_summary,
             commands::get_usage_summary_by_app,

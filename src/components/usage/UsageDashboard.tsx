@@ -58,6 +58,7 @@ import { usageApi } from "@/lib/api/usage";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
 import { cn } from "@/lib/utils";
 import { UsageHero } from "./UsageHero";
+import { DeviceSync } from "./DeviceSync";
 import {
   combine,
   labels,
@@ -1135,25 +1136,20 @@ export function UsageDashboard({
           <HelpTip title={t("nav.usage")}>{t("usage.subtitle")}</HelpTip>
         }
         actions={
-          combined && file ? (
-            <Button
-              variant="neutral"
-              size="regular"
-              onClick={() => void deviceQuery.refetch()}
-              title="重新读取多设备统计"
-            >
-              {deviceQuery.isFetching ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="h-3.5 w-3.5" />
-              )}
-              {deviceQuery.isError
-                ? "读取失败 · 重试"
-                : "统计页 · " + formatRelativeTime(file.checked * 1000, t, now)}
-            </Button>
-          ) : (
-            headerActions
-          )
+          <div className="flex items-center gap-2">
+            {!combined && headerActions}
+            <DeviceSync
+              checked={
+                combined && file
+                  ? formatRelativeTime(file.checked * 1000, t, now)
+                  : undefined
+              }
+              onConfigured={() => {
+                setScope("all");
+                setDeviceModel("");
+              }}
+            />
+          </div>
         }
       />
       {filterRow}

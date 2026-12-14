@@ -43,6 +43,7 @@ mod terminal_launch;
 mod xai_oauth;
 
 mod s3_sync;
+pub(crate) mod device_sync;
 mod usage;
 mod webdav_sync;
 mod workbuddy_account;

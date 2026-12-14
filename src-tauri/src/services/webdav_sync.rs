@@ -62,6 +62,7 @@ pub async fn upload(
     settings: &mut WebDavSyncSettings,
     allow_plaintext_overwrite: bool,
 ) -> Result<Value, AppError> {
+    crate::commands::device_sync::allow_config_sync()?;
     settings.validate()?;
     let auth = auth_for(settings);
     let enc_key = settings.encryption_key.trim();
@@ -126,6 +127,7 @@ pub async fn download(
     db: &crate::database::Database,
     settings: &mut WebDavSyncSettings,
 ) -> Result<Value, AppError> {
+    crate::commands::device_sync::allow_config_sync()?;
     settings.validate()?;
     let auth = auth_for(settings);
     let snapshot = find_remote_snapshot(settings, &auth)
@@ -181,6 +183,7 @@ pub async fn download(
 
 /// Fetch remote manifest info without downloading artifacts.
 pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<Value>, AppError> {
+    crate::commands::device_sync::allow_config_sync()?;
     settings.validate()?;
     let auth = auth_for(settings);
     let Some(snapshot) = find_remote_snapshot(settings, &auth).await? else {

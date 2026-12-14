@@ -198,6 +198,51 @@ describe("UsageDashboard (smoke)", () => {
     client.clear();
   });
 
+  it("configures the upload-only role without requesting a personal pairing secret", async () => {
+    const client = createTestQueryClient();
+    const user = userEvent.setup();
+    let sent: unknown;
+    server.use(
+      http.post("http://tauri.local/device_sync_status", () =>
+        HttpResponse.json({
+          mode: "off",
+          paired: false,
+          memory: false,
+          reuse: false,
+          configured: true,
+          lastAt: 0,
+          message: "",
+        }),
+      ),
+      http.post(
+        "http://tauri.local/configure_device_sync",
+        async ({ request }) => {
+          sent = await request.json();
+          return HttpResponse.json(null);
+        },
+      ),
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <UsageDashboard sessionAutoSyncEnabled={false} />
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "设备同步" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.click(dialog.getByRole("button", { name: /仅上传用量/ }));
+    expect(dialog.getByText("CodexUsage-Win2")).toBeInTheDocument();
+    expect(
+      dialog.queryByPlaceholderText(/个人设备间加密/),
+    ).not.toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "同意并上传用量" }));
+    await vi.waitFor(() =>
+      expect(sent).toEqual({
+        input: { mode: "upload", reuse: true, username: "", password: "" },
+      }),
+    );
+    client.clear();
+  });
+
   it("scans session logs on open and shows imported usage via the backend event", async () => {
     vi.useFakeTimers();
     const client = createTestQueryClient();

@@ -26,7 +26,9 @@ impl AutoSyncBackend for WebDavAutoSync {
         settings::get_webdav_sync_settings()
     }
     fn wants_auto_sync(settings: &WebDavSyncSettings) -> bool {
-        settings.enabled && settings.auto_sync
+        settings.enabled
+            && settings.auto_sync
+            && crate::commands::device_sync::allow_config_sync().is_ok()
     }
     fn status_mut(settings: &mut WebDavSyncSettings) -> &mut WebDavSyncStatus {
         &mut settings.status

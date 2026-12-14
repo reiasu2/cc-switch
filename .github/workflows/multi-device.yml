@@ -78,7 +78,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-15]
+        include:
+          - { os: windows-2022, arch: win-x64 }
+          - { os: macos-15, arch: aarch64-apple-darwin }
+          - { os: macos-15, arch: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 85
     steps:
@@ -98,7 +101,7 @@ jobs:
           if [[ "$RUNNER_OS" == "macOS" ]]; then rustup target add x86_64-apple-darwin aarch64-apple-darwin; fi
           pnpm install --frozen-lockfile
           pnpm typecheck
-          pnpm test:unit tests/components/DeviceUsage.test.ts
+          pnpm test:unit tests/components/DeviceUsage.test.ts tests/components/UsageDashboard.smoke.test.tsx
       - name: Build Windows x64
         if: runner.os == 'Windows'
         shell: pwsh
@@ -109,25 +112,34 @@ jobs:
           if ($msi.Count -ne 1) {throw "MSI missing"}
           New-Item -ItemType Directory -Path out | Out-Null
           Copy-Item -LiteralPath $msi[0].FullName -Destination 'out/CC-Switch-Multi-${{ needs.sync.outputs.version }}-Windows-x64.msi'
-      - name: Build macOS Universal
-        if: runner.os == 'macOS'
+      - name: Verify native encryption and isolated statistics
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          pnpm tauri build --bundles app --target universal-apple-darwin
-          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/CC Switch Multi.app"
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --release commands::device_sync::
+      - name: Build Apple Silicon app
+        if: matrix.arch == 'aarch64-apple-darwin'
+        run: |
+          pnpm tauri build --bundles app --target aarch64-apple-darwin
+          app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/CC Switch Multi.app"
           test -d "$app"
-          codesign --force --deep -s - "$app"
-          codesign --verify --strict --deep "$app"
           mkdir out
-          ditto -c -k --sequesterRsrc --keepParent "$app" "out/CC-Switch-Multi-${{ needs.sync.outputs.version }}-macOS-universal.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" out/arm-app.zip
+      - name: Build Intel component
+        if: matrix.arch == 'x86_64-apple-darwin'
+        run: |
+          pnpm tauri build --no-bundle --target x86_64-apple-darwin
+          mkdir out
+          cp src-tauri/target/x86_64-apple-darwin/release/cc-switch out/intel-bin
       - uses: actions/upload-artifact@v7
         with:
-          name: multi-${{ runner.os }}
+          name: multi-${{ matrix.arch }}
           path: out/*
           if-no-files-found: error
           retention-days: 7
   publish:
     needs: [sync, build]
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     permissions:
       contents: write
     steps:
@@ -136,6 +148,19 @@ jobs:
           pattern: multi-*
           merge-multiple: true
           path: out
+      - name: Assemble the universal app and verify both architectures
+        working-directory: out
+        run: |
+          set -euo pipefail
+          ditto -x -k arm-app.zip .
+          app="CC Switch Multi.app"
+          bin="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          lipo -create "$bin" intel-bin -output universal
+          install -m 755 universal "$bin"
+          lipo -verify_arch arm64 x86_64 "$bin"
+          codesign --force --deep -s - "$app"
+          codesign --verify --strict --deep "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "CC-Switch-Multi-${{ needs.sync.outputs.version }}-macOS-universal.zip"
       - name: Release both platforms together
         working-directory: out
         env:
@@ -148,5 +173,5 @@ jobs:
           win="CC-Switch-Multi-$VERSION-Windows-x64.msi"
           mac="CC-Switch-Multi-$VERSION-macOS-universal.zip"
           test -s "$win" && test -s "$mac"
-          sha256sum "$win" "$mac" > SHA256SUMS.txt
-          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v$VERSION。多设备统计从本机读取汇总，未连接时保留原有本机用量页。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"
+          shasum -a 256 "$win" "$mac" > SHA256SUMS.txt
+          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v$VERSION。用量统计 → 设备同步，可选汇总设备或仅上传用量。同步直接在应用中进行，无需其他程序。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"

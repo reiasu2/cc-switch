@@ -19,34 +19,6 @@ where
         .map_err(|error| AppError::Message(format!("用量查询任务失败: {error}")))?
 }
 
-// The bridge exposes only aggregates. The webview cannot select a path or read credentials.
-#[tauri::command]
-pub async fn get_device_usage() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        use std::io::Read;
-        const LIMIT: u64 = 24 * 1024 * 1024;
-        let path = crate::config::get_home_dir().join(".codex-bridge").join("usage.json");
-        let meta = match std::fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.to_string()),
-        };
-        if !meta.is_file() || meta.len() > LIMIT {
-            return Err("Invalid usage file".into());
-        }
-        let mut content = String::new();
-        std::fs::File::open(path)
-            .and_then(|file| file.take(LIMIT + 1).read_to_string(&mut content))
-            .map_err(|e| e.to_string())?;
-        if content.len() as u64 > LIMIT {
-            return Err("Usage file too large".into());
-        }
-        Ok(Some(content))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 #[tauri::command]
 pub async fn get_usage_summary(
     state: State<'_, AppState>,
