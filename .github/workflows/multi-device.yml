@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: "23 2 * * *"
   workflow_dispatch:
+    inputs:
+      artifact_run:
+        description: "Optional run ID with tested binaries from the same source"
+        type: string
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -15,10 +20,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     outputs:
       version: ${{ steps.stable.outputs.version }}
       sha: ${{ steps.stable.outputs.sha }}
       build: ${{ steps.stable.outputs.build }}
+      source: ${{ steps.stable.outputs.source }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -28,6 +35,7 @@ jobs:
         name: Merge only official stable releases
         env:
           GH_TOKEN: ${{ github.token }}
+          ARTIFACT_RUN: ${{ inputs.artifact_run }}
         run: |
           set -euo pipefail
           upstream=farion1231/cc-switch
@@ -67,6 +75,20 @@ jobs:
           test "$(jq -r .version src-tauri/tauri.conf.json)" = "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          source=$(git rev-parse HEAD)
+          if [[ -n "$ARTIFACT_RUN" ]]; then
+            [[ "$ARTIFACT_RUN" =~ ^[0-9]+$ ]]
+            run="repos/$GITHUB_REPOSITORY/actions/runs/$ARTIFACT_RUN"
+            source=$(gh api "$run" --jq 'select(.path==".github/workflows/multi-device.yml" and .head_branch=="multi-device" and .head_repository.full_name=="reiasu2/cc-switch" and .status=="completed") | .head_sha')
+            [[ "$source" =~ ^[0-9a-f]{40}$ ]]
+            git merge-base --is-ancestor "$source" HEAD
+            git diff --quiet "$source" HEAD -- . ':(exclude).github/workflows/multi-device.yml'
+            gh api "$run/jobs" --jq '.jobs[] | select(.conclusion=="success") | .name' > "$RUNNER_TEMP/verified-jobs"
+            for job in 'windows-2022, win-x64' 'windows-2022, native-tests' 'macos-15, aarch64-apple-darwin' 'macos-15, x86_64-apple-darwin'; do
+              grep -Fxq "build ($job)" "$RUNNER_TEMP/verified-jobs"
+            done
+          fi
+          echo "source=$source" >> "$GITHUB_OUTPUT"
           if gh release view "multi-$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false; then
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
@@ -74,7 +96,7 @@ jobs:
           fi
   build:
     needs: sync
-    if: needs.sync.outputs.build == 'true'
+    if: needs.sync.outputs.build == 'true' && !inputs.artifact_run
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +125,14 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm typecheck
           pnpm test:unit tests/components/DeviceUsage.test.ts tests/components/UsageDashboard.smoke.test.tsx
+      - name: Cache Rust dependencies by target
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: multi-${{ matrix.arch }}
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/multi-device' }}
       - name: Build Windows x64
         if: matrix.arch == 'win-x64'
         shell: pwsh
@@ -146,12 +176,18 @@ jobs:
           retention-days: 7
   publish:
     needs: [sync, build]
+    if: >-
+      !cancelled() && needs.sync.result == 'success' && needs.sync.outputs.build == 'true' &&
+      (needs.build.result == 'success' || (inputs.artifact_run && needs.build.result == 'skipped'))
     runs-on: macos-15
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/download-artifact@v8
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.artifact_run || github.run_id }}
           pattern: multi-*
           merge-multiple: true
           path: out
@@ -174,6 +210,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.sync.outputs.version }}
           SHA: ${{ needs.sync.outputs.sha }}
+          SOURCE: ${{ needs.sync.outputs.source }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/multi-device" --jq .commit.sha)" = "$SHA"
@@ -181,4 +218,4 @@ jobs:
           mac="CC-Switch-Multi-$VERSION-macOS-universal.zip"
           test -s "$win" && test -s "$mac"
           shasum -a 256 "$win" "$mac" > SHA256SUMS.txt
-          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v$VERSION。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"
+          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${VERSION}。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"
