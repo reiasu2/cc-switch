@@ -80,6 +80,7 @@ jobs:
       matrix:
         include:
           - { os: windows-2022, arch: win-x64 }
+          - { os: windows-2022, arch: native-tests }
           - { os: macos-15, arch: aarch64-apple-darwin }
           - { os: macos-15, arch: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
@@ -103,7 +104,7 @@ jobs:
           pnpm typecheck
           pnpm test:unit tests/components/DeviceUsage.test.ts tests/components/UsageDashboard.smoke.test.tsx
       - name: Build Windows x64
-        if: runner.os == 'Windows'
+        if: matrix.arch == 'win-x64'
         shell: pwsh
         run: |
           pnpm tauri build --bundles msi
@@ -113,10 +114,15 @@ jobs:
           New-Item -ItemType Directory -Path out | Out-Null
           Copy-Item -LiteralPath $msi[0].FullName -Destination 'out/CC-Switch-Multi-${{ needs.sync.outputs.version }}-Windows-x64.msi'
       - name: Verify native encryption and isolated statistics
-        if: runner.os == 'Windows'
+        if: matrix.arch == 'native-tests'
         shell: pwsh
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_PROFILE_TEST_INCREMENTAL: "false"
         run: |
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --release commands::device_sync::
+          pnpm build:renderer
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib commands::device_sync::
       - name: Build Apple Silicon app
         if: matrix.arch == 'aarch64-apple-darwin'
         run: |
@@ -132,6 +138,7 @@ jobs:
           mkdir out
           cp src-tauri/target/x86_64-apple-darwin/release/cc-switch out/intel-bin
       - uses: actions/upload-artifact@v7
+        if: matrix.arch != 'native-tests'
         with:
           name: multi-${{ matrix.arch }}
           path: out/*
@@ -157,7 +164,7 @@ jobs:
           bin="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
           lipo -create "$bin" intel-bin -output universal
           install -m 755 universal "$bin"
-          lipo -verify_arch arm64 x86_64 "$bin"
+          lipo "$bin" -verify_arch arm64 x86_64
           codesign --force --deep -s - "$app"
           codesign --verify --strict --deep "$app"
           ditto -c -k --sequesterRsrc --keepParent "$app" "CC-Switch-Multi-${{ needs.sync.outputs.version }}-macOS-universal.zip"
@@ -174,4 +181,4 @@ jobs:
           mac="CC-Switch-Multi-$VERSION-macOS-universal.zip"
           test -s "$win" && test -s "$mac"
           shasum -a 256 "$win" "$mac" > SHA256SUMS.txt
-          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v$VERSION。用量统计 → 设备同步，可选汇总设备或仅上传用量。同步直接在应用中进行，无需其他程序。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"
+          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v$VERSION。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"

@@ -1,62 +1,84 @@
 mod crypto;
 mod data;
-mod dav;
+mod github;
 mod migrate;
+mod segments;
 use crate::config::{atomic_write_private, get_home_dir};
 use anyhow::{ensure, Context, Result};
 use chrono::Utc;
 use crypto::{local_bytes, Key};
-use data::{collect, legacy, memory, PrivateSnapshot, Report, Screen, LOCAL};
-use dav::{Dav, Login};
+use data::{collect, legacy, memory, Report, Screen, LOCAL, PEER};
+use github::{Login, INBOX, PRIVATE};
 use ring::pbkdf2;
+use segments::{Changes, Stream};
 use serde::{Deserialize, Serialize};
-use std::{fs, num::NonZeroU32, path::PathBuf, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    num::NonZeroU32,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use tokio::sync::Mutex;
 
 const LIMIT: usize = 8 * 1024 * 1024;
-static SYNC: Mutex<()> = Mutex::const_new(());
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+static SYNC: Mutex<Option<Changes>> = Mutex::const_new(None);
 static LAST: std::sync::Mutex<(i64, String)> = std::sync::Mutex::new((0, String::new()));
 
-// This directory is outside the database and settings exported by normal CC Switch sync.
+pub(crate) fn usage_changed() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
 fn root() -> PathBuf {
     get_home_dir().join(".cc-switch-multi")
 }
 fn pair_path() -> PathBuf {
     legacy().join(if cfg!(windows) { "key.dpapi" } else { "key" })
 }
+fn credentials() -> PathBuf {
+    root().join("github.bin")
+}
+pub(crate) fn enabled() -> bool {
+    credentials().is_file()
+}
 
 #[derive(Serialize, Deserialize)]
 enum Role {
     Personal {
-        account: Key,
+        login: Login,
         key: Key,
         memory: bool,
     },
     Upload {
-        account: Key,
-        login: Option<Login>,
+        login: Login,
         recipient: Key,
     },
 }
 impl Role {
     fn read() -> Result<Option<Self>> {
-        let path = root().join("connection.bin");
+        let path = credentials();
         if !path.try_exists()? {
             return Ok(None);
         }
-        let raw = local_bytes(&fs::read(path)?, false)?;
-        Ok(Some(serde_json::from_slice(&raw)?))
+        Ok(Some(serde_json::from_slice(&local_bytes(
+            &fs::read(path)?,
+            false,
+        )?)?))
     }
     fn save(&self) -> Result<()> {
-        let blob = local_bytes(&serde_json::to_vec(self)?, true)?;
-        atomic_write_private(&root().join("connection.bin"), &blob)?;
+        atomic_write_private(
+            &credentials(),
+            &local_bytes(&serde_json::to_vec(self)?, true)?,
+        )?;
         Ok(())
     }
 }
 
 pub(crate) fn allow_config_sync() -> Result<(), crate::error::AppError> {
-    let role = Role::read().map_err(|e| crate::error::AppError::Message(e.to_string()))?;
-    if matches!(role, Some(Role::Upload { .. })) {
+    if matches!(
+        Role::read().map_err(|e| crate::error::AppError::Message(e.to_string()))?,
+        Some(Role::Upload { .. })
+    ) {
         return Err(crate::error::AppError::Message(
             "当前设备仅上传用量，已暂停 WebDAV 配置同步。如需恢复，请先在用量统计页停止设备同步。"
                 .into(),
@@ -70,46 +92,37 @@ pub(crate) fn allow_config_sync() -> Result<(), crate::error::AppError> {
 pub(crate) struct Status {
     mode: &'static str,
     paired: bool,
-    configured: bool,
     memory: bool,
-    reuse: bool,
     last_at: i64,
     message: String,
 }
 #[tauri::command]
 pub(crate) fn device_sync_status() -> Result<Status, String> {
-    let role = Role::read().map_err(|e| e.to_string())?;
-    let (mode, mem, reuse) = match role {
-        Some(Role::Personal { memory, .. }) => ("personal", memory, true),
-        Some(Role::Upload { login, .. }) => ("upload", false, login.is_none()),
-        None => ("off", false, false),
+    let (mode, mem) = match Role::read().map_err(|e| e.to_string())? {
+        Some(Role::Personal { memory, .. }) => ("personal", memory),
+        Some(Role::Upload { .. }) => ("upload", false),
+        None => ("off", false),
     };
     let (last_at, message) = LAST.lock().map_err(|e| e.to_string())?.clone();
     Ok(Status {
         mode,
         paired: pair_path().is_file(),
-        configured: Login::configured().is_ok(),
         memory: mem,
-        reuse,
         last_at,
         message,
     })
 }
 
 fn personal_key(login: &Login, passphrase: &str) -> Result<Key> {
-    if let Some(Role::Personal { key, account, .. }) = Role::read()? {
-        if account == login.account() && passphrase.is_empty() {
+    if let Some(Role::Personal {
+        key, login: old, ..
+    }) = Role::read()?
+    {
+        if old.owner == login.owner && passphrase.is_empty() {
             return Ok(key);
         }
     }
     if passphrase.is_empty() && pair_path().is_file() {
-        let previous = legacy().join("account.sha256");
-        if previous.try_exists()? {
-            ensure!(
-                fs::read(previous)? == login.account(),
-                "原配对使用了另一个坚果云账号"
-            )
-        }
         let bytes = local_bytes(&fs::read(pair_path())?, false)?;
         return bytes.as_slice().try_into().context("已有配对数据不可读");
     }
@@ -121,7 +134,7 @@ fn personal_key(login: &Login, passphrase: &str) -> Result<Key> {
     pbkdf2::derive(
         pbkdf2::PBKDF2_HMAC_SHA256,
         NonZeroU32::new(600_000).unwrap(),
-        &login.account(),
+        format!("cc-switch-multi/{}", login.owner.to_ascii_lowercase()).as_bytes(),
         passphrase.as_bytes(),
         &mut key,
     );
@@ -133,87 +146,108 @@ fn personal_key(login: &Login, passphrase: &str) -> Result<Key> {
 pub(crate) enum Setup {
     Off,
     Personal {
+        token: String,
         passphrase: String,
         memory: bool,
         migrate: bool,
     },
     Upload {
-        reuse: bool,
-        username: String,
-        password: String,
+        token: String,
     },
 }
 
 async fn setup(input: Setup) -> Result<()> {
-    let _guard = SYNC.lock().await;
-    let config = root().join("connection.bin");
-    match input {
+    let mut guard = SYNC.lock().await;
+    let mut changes = Changes::default();
+    let generation = GENERATION.load(Ordering::Relaxed);
+    let role = match input {
         Setup::Off => {
-            if config.try_exists()? {
-                fs::remove_file(config)?
+            if credentials().try_exists()? {
+                fs::remove_file(credentials())?
             }
+            *guard = None;
             return Ok(());
         }
-        Setup::Upload {
-            reuse,
-            username,
-            password,
-        } => {
-            let login = if reuse {
-                Login::configured()?
-            } else {
-                ensure!(
-                    !username.trim().is_empty() && !password.is_empty(),
-                    "请填写坚果云账号和应用密码"
-                );
-                Login {
-                    username: username.trim().to_owned(),
-                    password,
-                }
-            };
-            let account = login.account();
-            let client = Dav::new(login)?;
-            let recipient = client.recipient().await?;
+        Setup::Upload { token } => {
+            let login = Login::connect(token).await?;
+            login.check_upload_scope().await?;
+            login.verify(INBOX).await?;
+            let recipient = login.recipient().await?;
             let report = local_report().await?;
-            client.send_only(recipient, &report).await?;
-            let login = if reuse {
-                None
-            } else {
-                Some(client.into_login())
-            };
-            Role::Upload {
-                account,
-                login,
-                recipient,
+            Stream {
+                client: &login,
+                device: "windows2",
+                key: recipient,
             }
-            .save()?;
+            .publish(&mut changes, &report, None)
+            .await?;
+            Role::Upload { login, recipient }
         }
         Setup::Personal {
+            token,
             passphrase,
-            memory: sync_memory,
+            memory: include,
             migrate: take_over,
         } => {
-            let login = Login::configured()?;
-            let account = login.account();
+            let login = if token.is_empty() {
+                match Role::read()? {
+                    Some(Role::Personal { login, .. }) => login,
+                    _ => anyhow::bail!("请填写个人设备的细粒度令牌"),
+                }
+            } else {
+                Login::connect(token).await?
+            };
+            login.verify(PRIVATE).await?;
+            login.verify(INBOX).await?;
             let key = personal_key(&login, &passphrase)?;
-            let client = Dav::new(login)?;
+            login
+                .provision(crypto::public(crypto::inbox_secret(&key)))
+                .await?;
             let mut view = Screen::current();
-            // Verify ownership of the dedicated inbox before sending anything private.
-            client.receive_only(&key, &mut view).await?;
             let report = local_report().await?;
-            exchange(&client, &key, sync_memory, report, &mut view).await?;
-            view.save()?;
-            Role::Personal {
-                account,
+            let summary = if include { Some(memory()?.0) } else { None };
+            Stream {
+                client: &login,
+                device: LOCAL,
                 key,
-                memory: sync_memory,
             }
-            .save()?;
+            .publish(&mut changes, &report, summary.as_deref())
+            .await?;
+            changes.memory_hash = summary.map(|s| Sha256::digest(s.as_bytes()).into());
+            view.put(LOCAL, report)?;
+            Stream {
+                client: &login,
+                device: PEER,
+                key,
+            }
+            .receive(&mut changes, &mut view, include)
+            .await?;
+            Stream {
+                client: &login,
+                device: "windows2",
+                key: crypto::inbox_secret(&key),
+            }
+            .receive(&mut changes, &mut view, false)
+            .await?;
+            view.save()?;
+            let role = Role::Personal {
+                login,
+                key,
+                memory: include,
+            };
+            role.save()?;
             if take_over && pair_path().is_file() {
                 migrate::retire()?
             }
+            role
         }
+    };
+    if matches!(role, Role::Upload { .. }) {
+        role.save()?
     }
+    changes.generation = Some(generation);
+    changes.save()?;
+    *guard = Some(changes);
     Ok(())
 }
 
@@ -226,7 +260,6 @@ fn recorded(result: Result<()>) -> Result<(), String> {
         Ok(())
     }
 }
-
 #[tauri::command]
 pub(crate) async fn configure_device_sync(input: Setup) -> Result<(), String> {
     recorded(setup(input).await)
@@ -236,102 +269,115 @@ async fn local_report() -> Result<Report> {
     tauri::async_runtime::spawn_blocking(collect).await?
 }
 
-async fn exchange(
-    client: &Dav,
-    key: &Key,
-    sync_memory: bool,
-    report: Report,
-    view: &mut Screen,
-) -> Result<()> {
-    let (summary, summary_at) = if sync_memory {
-        memory()?
-    } else {
-        (String::new(), 0)
-    };
-    let snapshot = PrivateSnapshot {
-        version: 1,
-        device: LOCAL.to_owned(),
-        at: report.at,
-        rows: report.rows,
-        summary,
-        summary_at,
-    };
-    let result = client.exchange(key, sync_memory, &snapshot, view).await;
-    view.put(
-        LOCAL,
-        Report {
-            at: snapshot.at,
-            rows: snapshot.rows,
-        },
-    )?;
-    result
-}
-
-async fn run_once() -> Result<bool> {
-    let _guard = SYNC.lock().await;
+async fn cycle(force: bool) -> Result<bool> {
+    let mut guard = SYNC.lock().await;
     let Some(role) = Role::read()? else {
         return Ok(false);
     };
-    let report = local_report().await?;
+    if guard.is_none() {
+        *guard = Some(Changes::load()?);
+    }
+    let changes = guard.as_mut().unwrap();
+    let generation = GENERATION.load(Ordering::Relaxed);
+    let dirty = force || changes.generation != Some(generation);
     match role {
-        Role::Upload {
-            account,
-            login,
-            recipient,
-        } => {
-            let login = match login {
-                Some(l) => l,
-                None => Login::configured()?,
-            };
-            ensure!(
-                login.account() == account,
-                "坚果云账号已更换，单向上传已暂停"
-            );
-            Dav::new(login)?.send_only(recipient, &report).await?;
+        Role::Upload { login, recipient } => {
+            if dirty {
+                login.verify(INBOX).await?;
+                let report = local_report().await?;
+                Stream {
+                    client: &login,
+                    device: "windows2",
+                    key: recipient,
+                }
+                .publish(changes, &report, None)
+                .await?;
+                changes.save()?;
+                changes.generation = Some(generation);
+            }
+            Ok(false)
         }
         Role::Personal {
-            account,
+            login,
             key,
-            memory,
+            memory: include,
         } => {
-            let login = Login::configured()?;
-            ensure!(
-                login.account() == account,
-                "坚果云账号已更换，汇总同步已暂停"
-            );
-            let client = Dav::new(login)?;
+            let summary = if include { Some(memory()?.0) } else { None };
+            let hash = summary
+                .as_ref()
+                .map(|s| Sha256::digest(s.as_bytes()).into());
             let mut view = Screen::load()?;
-            let regular = exchange(&client, &key, memory, report, &mut view).await;
-            if let Err(ref e) = regular {
+            let old_notice = std::mem::take(&mut view.notice);
+            let old_third_notice = std::mem::take(&mut view.third_notice);
+            let mut changed = dirty || hash != changes.memory_hash;
+            let personal = Stream {
+                client: &login,
+                device: PEER,
+                key,
+            };
+            let inbox = Stream {
+                client: &login,
+                device: "windows2",
+                key: crypto::inbox_secret(&key),
+            };
+            let own = async {
+                login.verify(PRIVATE).await?;
+                if changed {
+                    let report = local_report().await?;
+                    Stream {
+                        client: &login,
+                        device: LOCAL,
+                        key,
+                    }
+                    .publish(changes, &report, summary.as_deref())
+                    .await?;
+                    changes.save()?;
+                    view.put(LOCAL, report)?;
+                    changes.generation = Some(generation);
+                    changes.memory_hash = hash;
+                }
+                personal.receive(changes, &mut view, include).await
+            }
+            .await;
+            let third = async {
+                login.verify(INBOX).await?;
+                inbox.receive(changes, &mut view, false).await
+            }
+            .await;
+            if let Err(ref e) = own {
                 view.notice = e.to_string()
             }
-            let third = client.receive_only(&key, &mut view).await;
             if let Err(ref e) = third {
                 view.third_notice = e.to_string()
             }
-            view.save()?;
-            regular?;
+            changed |= matches!(own, Ok(true)) || matches!(third, Ok(true));
+            changed |= view.notice != old_notice || view.third_notice != old_third_notice;
+            if changed {
+                if let Err(e) = view.save() {
+                    *guard = None;
+                    return Err(e);
+                }
+            }
+            own?;
             third?;
+            Ok(changed)
         }
     }
-    Ok(true)
 }
 
 #[tauri::command]
 pub(crate) async fn sync_device_usage() -> Result<(), String> {
-    match run_once().await {
-        Ok(false) => Ok(()),
-        result => recorded(result.map(|_| ())),
-    }
+    recorded(cycle(true).await.map(|_| ()))
 }
 
-pub(crate) fn start() {
-    tauri::async_runtime::spawn(async {
-        loop {
-            let _ = sync_device_usage().await;
-            tokio::time::sleep(Duration::from_secs(300)).await;
-        }
-    });
+pub(crate) async fn tick(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let result = cycle(false).await;
+    let refresh = !matches!(result, Ok(false));
+    let _ = recorded(result.map(|_| ()));
+    if refresh {
+        let _ = app.emit("multi-usage-updated", ());
+    }
 }
 
 #[tauri::command]

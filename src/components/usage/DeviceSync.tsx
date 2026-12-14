@@ -15,22 +15,27 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
+import { settingsApi } from "@/lib/api/settings";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 type Status = {
   mode: "off" | "personal" | "upload";
   paired: boolean;
-  configured: boolean;
-  reuse: boolean;
   memory: boolean;
   lastAt: number;
   message: string;
 };
 type Setup =
   | { mode: "off" }
-  | { mode: "personal"; memory: boolean; passphrase: string; migrate: boolean }
-  | { mode: "upload"; reuse: boolean; username: string; password: string };
+  | {
+      mode: "personal";
+      token: string;
+      memory: boolean;
+      passphrase: string;
+      migrate: boolean;
+    }
+  | { mode: "upload"; token: string };
 
 export function DeviceSync({
   checked,
@@ -44,7 +49,6 @@ export function DeviceSync({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status>();
   const [mode, setMode] = useState<"personal" | "upload">("personal");
-  const [reuse, setReuse] = useState(false);
   const [memory, setMemory] = useState(false);
   const [migrate, setMigrate] = useState(false);
   const [error, setError] = useState("");
@@ -55,14 +59,9 @@ export function DeviceSync({
     try {
       const v = await invoke<Status>("device_sync_status");
       setStatus(v);
-      setMode(
-        v.mode === "upload" || (v.mode === "off" && !v.configured && !v.paired)
-          ? "upload"
-          : "personal",
-      );
+      setMode(v.mode === "upload" ? "upload" : "personal");
       setMemory(v.mode === "personal" ? v.memory : v.paired);
       setMigrate(v.paired && v.mode !== "personal");
-      setReuse(v.configured && (v.mode === "upload" ? v.reuse : true));
       setOpen(true);
     } catch (e) {
       toast.error(String(e));
@@ -131,7 +130,7 @@ export function DeviceSync({
             <DialogHeader>
               <DialogTitle>设备同步</DialogTitle>
               <DialogDescription>
-                CC Switch 运行时每 5 分钟同步一次。每台电脑单独选择用途。
+                CC Switch 运行时每 30 秒检查一次，只上传有变化的加密数据。
               </DialogDescription>
             </DialogHeader>
             <form
@@ -139,20 +138,17 @@ export function DeviceSync({
               onSubmit={(e) => {
                 e.preventDefault();
                 const form = new FormData(e.currentTarget);
+                const token = String(form.get("token") ?? "");
                 void apply(
                   mode === "personal"
                     ? {
                         mode,
+                        token,
                         memory,
                         migrate,
                         passphrase: String(form.get("passphrase") ?? ""),
                       }
-                    : {
-                        mode,
-                        reuse,
-                        username: String(form.get("username") ?? ""),
-                        password: String(form.get("password") ?? ""),
-                      },
+                    : { mode, token },
                 );
               }}
             >
@@ -196,17 +192,80 @@ export function DeviceSync({
                   </span>
                 </button>
               </div>
+              <div className="rounded-control bg-subtle p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <strong>GitHub · 私有仓库</strong>
+                  <button
+                    type="button"
+                    className="underline text-caption text-fg-2"
+                    onClick={() =>
+                      void settingsApi.openExternal(
+                        "https://github.com/settings/personal-access-tokens/new?name=" +
+                          encodeURIComponent(
+                            mode === "personal"
+                              ? "CC Switch Multi personal"
+                              : "CC Switch Multi upload only",
+                          ) +
+                          "&contents=write",
+                      )
+                    }
+                  >
+                    创建细粒度令牌 ↗
+                  </button>
+                </div>
+                {mode === "personal" ? (
+                  <>
+                    <p>
+                      <b>cc-switch-private</b>　个人用量与记忆摘要
+                    </p>
+                    <p>
+                      <b>cc-switch-usage-win2</b>　接收第三台用量
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p>
+                      <b>cc-switch-usage-win2</b>　仅发送本机用量
+                    </p>
+                    <p className="text-caption text-fg-2">
+                      只给本机令牌选这个仓库。先在个人设备上开启汇总。此模式会暂停本机的
+                      WebDAV 配置同步。
+                    </p>
+                  </>
+                )}
+              </div>
+              <label className="flex flex-col gap-2">
+                <span>细粒度令牌 · Contents 读写</span>
+                <input
+                  key={mode}
+                  name="token"
+                  type="password"
+                  autoComplete="new-password"
+                  className={field}
+                  required={mode !== "personal" || status.mode !== "personal"}
+                  aria-label="GitHub 细粒度令牌"
+                  placeholder={
+                    mode === "personal" && status.mode === "personal"
+                      ? "已保存，留空继续使用"
+                      : "只保存在这台电脑上"
+                  }
+                />
+                <span className="text-caption text-fg-2">
+                  选择 Only select repositories，仅勾选上方
+                  {mode === "personal" ? "两个仓库" : "一个仓库"}。无需授权公开
+                  Fork。
+                </span>
+              </label>
               {mode === "personal" ? (
                 <>
-                  <p>
-                    {status.configured
-                      ? "使用 CC Switch 已连接的坚果云。"
-                      : "请先在 CC Switch 的数据设置里连接坚果云。"}
-                    {status.paired ? "已找到原配对，无需重新填写口令。" : ""}
-                  </p>
+                  {status.paired && (
+                    <p className="text-caption text-fg-2">
+                      使用原有个人配对密钥，无需重新填写口令。
+                    </p>
+                  )}
                   {needsPassphrase && (
-                    <label className="space-y-2">
-                      <span>两台个人设备使用相同的配对口令</span>
+                    <label className="flex flex-col gap-1">
+                      <span>个人 Windows 和 Mac 填写相同的配对口令</span>
                       <input
                         className={field}
                         name="passphrase"
@@ -214,7 +273,7 @@ export function DeviceSync({
                         autoComplete="new-password"
                         required
                         minLength={12}
-                        placeholder="至少 12 个字符，仅用于个人设备间加密"
+                        placeholder="至少 12 个字符，用于两端加密"
                       />
                     </label>
                   )}
@@ -236,55 +295,11 @@ export function DeviceSync({
                       连接成功后停用旧 CodexBridge 和它的登录项
                     </label>
                   )}
-                  <p className="rounded-control bg-subtle p-3 text-caption text-fg-2">
-                    首次连接后，另一台电脑就能向 CodexUsage-Win2
-                    上传加密统计。该目录只用于接收用量。
-                  </p>
                 </>
               ) : (
-                <>
-                  <p>
-                    只发送本机按小时、应用和模型汇总的请求数、Token、费用、速度和首字耗时。只接收加密公钥，不下载其他设备用量、配置或记忆。
-                  </p>
-                  <div className="flex justify-between rounded-control bg-subtle p-3">
-                    <span>坚果云目录</span>
-                    <strong>CodexUsage-Win2</strong>
-                  </div>
-                  {status.configured && (
-                    <label className="flex gap-2">
-                      <input
-                        type="checkbox"
-                        checked={reuse}
-                        onChange={(e) => setReuse(e.target.checked)}
-                      />
-                      使用 CC Switch 已有的坚果云连接
-                    </label>
-                  )}
-                  {!reuse && (
-                    <>
-                      <input
-                        className={field}
-                        aria-label="坚果云账号"
-                        name="username"
-                        placeholder="坚果云账号"
-                        autoComplete="off"
-                        required
-                      />
-                      <input
-                        className={field}
-                        aria-label="坚果云应用密码"
-                        name="password"
-                        type="password"
-                        placeholder="坚果云应用密码"
-                        autoComplete="new-password"
-                        required
-                      />
-                    </>
-                  )}
-                  <p className="text-caption text-fg-2">
-                    先在个人设备上开启汇总。本机的 WebDAV 配置同步会暂停。共用账号时，应用密码仍拥有该账号的访问权限。
-                  </p>
-                </>
+                <p className="text-caption text-fg-2">
+                  发送按小时、应用和模型汇总的请求数、Token、费用、速度和首字耗时。不发送对话、逐条请求、配置或记忆。
+                </p>
               )}
               {status.mode !== "off" && (
                 <div className="flex items-center justify-between gap-3 text-caption text-fg-2">
@@ -336,7 +351,7 @@ export function DeviceSync({
                   type="submit"
                   size="regular"
                   variant="solid"
-                  disabled={busy || (mode === "personal" && !status.configured)}
+                  disabled={busy}
                 >
                   {busy
                     ? "正在连接…"

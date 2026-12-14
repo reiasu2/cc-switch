@@ -208,8 +208,6 @@ describe("UsageDashboard (smoke)", () => {
           mode: "off",
           paired: false,
           memory: false,
-          reuse: false,
-          configured: true,
           lastAt: 0,
           message: "",
         }),
@@ -230,14 +228,16 @@ describe("UsageDashboard (smoke)", () => {
     await user.click(screen.getByRole("button", { name: "设备同步" }));
     const dialog = within(await screen.findByRole("dialog"));
     await user.click(dialog.getByRole("button", { name: /仅上传用量/ }));
-    expect(dialog.getByText("CodexUsage-Win2")).toBeInTheDocument();
+    expect(dialog.getByText("cc-switch-usage-win2")).toBeInTheDocument();
+    expect(dialog.queryByText("cc-switch-private")).not.toBeInTheDocument();
+    await user.type(dialog.getByLabelText("GitHub 细粒度令牌"), "test-only");
     expect(
       dialog.queryByPlaceholderText(/个人设备间加密/),
     ).not.toBeInTheDocument();
     await user.click(dialog.getByRole("button", { name: "同意并上传用量" }));
     await vi.waitFor(() =>
       expect(sent).toEqual({
-        input: { mode: "upload", reuse: true, username: "", password: "" },
+        input: { mode: "upload", token: "test-only" },
       }),
     );
     client.clear();

@@ -1445,7 +1445,6 @@ pub fn run() {
 
             // 自动更新：开关打开时后台定时检查并下载新版本（装不装由用户确认）
             crate::app_update::spawn_background_loop(app.handle().clone());
-            commands::device_sync::start();
 
             // 异常退出恢复 + 代理状态自动恢复
             let app_handle = app.handle().clone();
@@ -1527,11 +1526,10 @@ pub fn run() {
                     }
                 });
 
-                // Session log usage sync: 启动时同步一次，之后每 10 分钟兜底一次（防 CLI 清理旧会话
-                // 文件前漏导入）；用量页打开时由前端按所选间隔加扫
+                // Reuse the session scanner before device sync. Local-only users keep the usual 10-minute cadence.
+                let device_handle = app_handle.clone();
                 let db_for_session_sync = state.db.clone();
                 tauri::async_runtime::spawn(async move {
-                    const SESSION_SYNC_INTERVAL_SECS: u64 = 10 * 60;
 
                     async fn run_session_sync(db: std::sync::Arc<crate::database::Database>, backfill: bool) {
                         // 手动扫描模式下跳过定时扫描；backfill 轮（启动首轮）仍进入，
@@ -1555,7 +1553,9 @@ pub fn run() {
                             };
                             // 仅在低频后台定时同步与启动回填结束后回收 SQLite 页缓存，
                             // 不影响前台用量页高频自动刷新的热缓存。
-                            db.shrink_memory();
+                            if backfill || !commands::device_sync::enabled() {
+                                db.shrink_memory();
+                            }
                             result
                         });
                         match task.await {
@@ -1570,18 +1570,26 @@ pub fn run() {
                         }
                     }
 
-                    // 首次同步（含费用回填）
                     run_session_sync(db_for_session_sync.clone(), true).await;
-
-                    // 定期同步
-                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(
-                        SESSION_SYNC_INTERVAL_SECS,
-                    ));
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
                     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                    interval.tick().await; // skip immediate first tick
+                    let mut ticks = 0_u32;
                     loop {
                         interval.tick().await;
-                        run_session_sync(db_for_session_sync.clone(), false).await;
+                        let enabled = commands::device_sync::enabled();
+                        let due = if enabled {
+                            crate::services::session_usage::last_sync_completed_at()
+                                .is_none_or(|t| chrono::Utc::now().timestamp_millis() - t >= 25_000)
+                        } else {
+                            ticks % 20 == 0
+                        };
+                        if ticks > 0 && due {
+                            run_session_sync(db_for_session_sync.clone(), false).await;
+                        }
+                        if enabled {
+                            commands::device_sync::tick(&device_handle).await;
+                        }
+                        ticks = ticks.wrapping_add(1);
                     }
                 });
             });

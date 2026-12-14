@@ -59,6 +59,7 @@ import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
 import { cn } from "@/lib/utils";
 import { UsageHero } from "./UsageHero";
 import { DeviceSync } from "./DeviceSync";
+import { listen } from "@tauri-apps/api/event";
 import {
   combine,
   labels,
@@ -286,9 +287,16 @@ export function UsageDashboard({
   const deviceQuery = useQuery({
     queryKey: ["multi-device-usage"],
     queryFn: readDevices,
-    refetchInterval: 60_000,
     retry: false,
   });
+  useEffect(() => {
+    const listener = listen("multi-usage-updated", () => {
+      void queryClient.invalidateQueries({ queryKey: ["multi-device-usage"] });
+    });
+    return () => {
+      void listener.then((remove) => remove());
+    };
+  }, [queryClient]);
   const file = deviceQuery.data;
   const applyRange = (next: UsageRangeSelection) => {
     setDeviceModel("");
@@ -1077,8 +1085,8 @@ export function UsageDashboard({
             <p>仅有日汇总的数据已计入总数，未分摊到小时曲线。</p>
           )}
           <p>
-            按北京时间整小时统计，约每 5
-            分钟更新。选择本机可查看原始请求和供应商。
+            按北京时间整小时统计，每 30
+            秒检查一次。选择本机可查看原始请求和供应商。
           </p>
         </div>
       </div>
