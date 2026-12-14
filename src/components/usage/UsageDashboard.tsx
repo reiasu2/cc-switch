@@ -58,6 +58,13 @@ import { usageApi } from "@/lib/api/usage";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
 import { cn } from "@/lib/utils";
 import { UsageHero } from "./UsageHero";
+import {
+  combine,
+  labels,
+  readDevices,
+  selection,
+  type Selection,
+} from "./deviceUsage";
 import { UsageTrendChart } from "./UsageTrendChart";
 import { RequestLogTable } from "./RequestLogTable";
 import { ProviderStatsTable } from "./ProviderStatsTable";
@@ -272,7 +279,18 @@ export function UsageDashboard({
       "today",
     ),
   }));
+  const [scope, setScope] = useState<Selection>("all");
+  const [group, setGroup] = useState<"models" | "devices">("models");
+  const [deviceModel, setDeviceModel] = useState("");
+  const deviceQuery = useQuery({
+    queryKey: ["multi-device-usage"],
+    queryFn: readDevices,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+  const file = deviceQuery.data;
   const applyRange = (next: UsageRangeSelection) => {
+    setDeviceModel("");
     setRange(next);
     if (next.preset !== "custom") {
       writeRememberedChoice(USAGE_CHOICE_KEYS.range, next.preset);
@@ -332,6 +350,13 @@ export function UsageDashboard({
   const lastSyncAt = Math.max(lastManualSyncAt ?? 0, lastScanAt ?? 0) || null;
   const [containerRef, measuredWidth] = useElementWidth<HTMLDivElement>();
   const now = useMinuteTicker();
+  const combined = useMemo(
+    () =>
+      file && scope !== file.local
+        ? combine(file, scope, range, appType, deviceModel, now)
+        : null,
+    [file, scope, range, appType, deviceModel, now],
+  );
 
   // 测量不到（测试环境）按宽窗口排
   const width = measuredWidth || 1000;
@@ -350,6 +375,7 @@ export function UsageDashboard({
   // 切应用时清掉下游筛选，避免留下一个在新范围内查无数据的"幽灵"组合；
   // 切供应商同理清掉模型（模型选项随供应商级联）。
   const changeAppType = (next: AppTypeFilter) => {
+    setDeviceModel("");
     setAppType(next);
     if (next !== appType) {
       setProviderName(undefined);
@@ -608,6 +634,28 @@ export function UsageDashboard({
       data-tour="usage-filters"
       className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 px-6 py-2"
     >
+      {file && (
+        <select
+          className="h-8 rounded-control border border-border-strong bg-surface px-2 text-body text-fg-1"
+          aria-label="设备"
+          value={scope}
+          onChange={(e) => {
+            setScope(selection.parse(e.target.value));
+            setDeviceModel("");
+          }}
+        >
+          {selection.options.map((id) => (
+            <option key={id} value={id}>
+              {labels[id]}
+              {id === file.local
+                ? " · 本机"
+                : id !== "all" && !file.devices.some((d) => d.id === id)
+                  ? " · 待接入"
+                  : ""}
+            </option>
+          ))}
+        </select>
+      )}
       <UsageDateRangePicker
         selection={range}
         triggerLabel={rangeLabel}
@@ -659,30 +707,45 @@ export function UsageDashboard({
       </div>
       {/* 供应商 / 模型是上下级：级联菜单，悬停供应商展开它名下的模型；
           点供应商本身＝只按供应商筛（全部模型） */}
-      <DropdownMenu open={scopeMenuOpen} onOpenChange={setScopeMenuOpen}>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="neutral"
-            size="regular"
-            className="min-w-0 max-w-[260px] shrink gap-1.5 pe-2 ps-2.5"
-            title={scopeTitle}
-          >
-            <ListTree
-              aria-hidden="true"
-              className="h-4 w-4 shrink-0 text-fg-3"
-            />
-            <span className="min-w-0 truncate">{scopeLabel}</span>
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-2" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="start"
-          aria-label={t("usage.providerFilter.title")}
-          className={cn(menuContentClass, "max-h-[360px] overflow-y-auto")}
+      {combined ? (
+        <select
+          className="h-8 max-w-[240px] rounded-control border border-border-strong bg-surface px-2 text-body text-fg-1"
+          value={deviceModel}
+          aria-label="模型"
+          onChange={(e) => setDeviceModel(e.target.value)}
         >
-          {[{ name: undefined, count: providerTotal }, ...providerOptions].map(
-            (option) => {
+          <option value="">全部模型</option>
+          {combined.models.map((m) => (
+            <option key={m}>{m}</option>
+          ))}
+        </select>
+      ) : (
+        <DropdownMenu open={scopeMenuOpen} onOpenChange={setScopeMenuOpen}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="neutral"
+              size="regular"
+              className="min-w-0 max-w-[260px] shrink gap-1.5 pe-2 ps-2.5"
+              title={scopeTitle}
+            >
+              <ListTree
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0 text-fg-3"
+              />
+              <span className="min-w-0 truncate">{scopeLabel}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-2" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="start"
+            aria-label={t("usage.providerFilter.title")}
+            className={cn(menuContentClass, "max-h-[360px] overflow-y-auto")}
+          >
+            {[
+              { name: undefined, count: providerTotal },
+              ...providerOptions,
+            ].map((option) => {
               const label =
                 option.name == null
                   ? null
@@ -729,10 +792,10 @@ export function UsageDashboard({
                   </DropdownMenuPortal>
                 </DropdownMenuSub>
               );
-            },
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </div>
   );
 
@@ -942,48 +1005,126 @@ export function UsageDashboard({
     </section>
   );
 
-  const body = isEmpty ? (
-    <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto scroll-stable px-6 pb-6">
-      <div className="mt-16 flex max-w-[440px] flex-col items-center gap-3 text-center">
-        <span
-          aria-hidden="true"
-          className="flex h-11 w-11 items-center justify-center rounded-full bg-subtle text-fg-2"
-        >
-          <ChartColumn className="h-5 w-5" strokeWidth={1.5} />
-        </span>
-        <div className="flex flex-col gap-1">
-          <p className="m-0 text-section text-fg-1">{t("usage.empty.title")}</p>
-          <p className="m-0 text-body text-fg-2">{t("usage.empty.body")}</p>
+  const body =
+    combined && file ? (
+      <div
+        id="main-content"
+        className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto scroll-stable px-6 pb-6 pt-1"
+      >
+        <section className="shrink-0 overflow-hidden rounded-panel border border-border bg-surface">
+          <UsageHero
+            deviceData={combined.byApp}
+            range={range}
+            compact={compact}
+            metric={metric}
+            onMetricChange={setMetric}
+            refreshIntervalMs={0}
+          />
+          <UsageTrendChart
+            deviceData={combined.trend}
+            range={range}
+            metric={metric}
+            refreshIntervalMs={0}
+          />
+        </section>
+        <section className="flex shrink-0 flex-col overflow-hidden rounded-panel border border-border bg-surface">
+          <PageTabs<"models" | "devices">
+            aria-label="用量分组"
+            className="h-11 pe-2 ps-4"
+            idPrefix="device-stats"
+            controls="device-stats-panel"
+            items={[
+              { value: "models", label: "模型  " + combined.byModel.length },
+              { value: "devices", label: "设备  " + combined.devices.length },
+            ]}
+            value={group}
+            onValueChange={setGroup}
+          />
+          <div
+            role="tabpanel"
+            id="device-stats-panel"
+            aria-labelledby={"device-stats-" + group}
+          >
+            <ModelStatsTable
+              key={[scope, group, deviceModel].join("|")}
+              deviceData={
+                group === "models" ? combined.byModel : combined.devices
+              }
+              groupLabel={group === "models" ? t("usage.model") : "设备"}
+              range={range}
+              appType={appType}
+              refreshIntervalMs={0}
+            />
+          </div>
+        </section>
+        <div className="space-y-1 text-caption text-fg-2">
+          <p>
+            {file.devices
+              .map(
+                (d) =>
+                  labels[d.id] +
+                  " · " +
+                  new Date(d.at * 1000).toLocaleString(locale),
+              )
+              .join("　")}
+            {!file.devices.some((d) => d.id === "windows2") &&
+              "　Windows 2 待接入"}
+          </p>
+          {file.notice && <p>{file.notice}</p>}
+          {file.thirdNotice && <p>{file.thirdNotice}</p>}
+          {combined.partial && (
+            <p>仅有日汇总的数据已计入总数，未分摊到小时曲线。</p>
+          )}
+          <p>
+            按北京时间整小时统计，约每 5
+            分钟更新。选择本机可查看原始请求和供应商。
+          </p>
         </div>
-        <Button
-          type="button"
-          variant="neutral"
-          size="regular"
-          disabled={syncingSession}
-          onClick={() => void runManualSessionSync()}
-        >
-          {syncingSession && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {t("usage.sessionSync.syncNow")}
-        </Button>
-        <Button
-          type="button"
-          variant="quiet"
-          size="regular"
-          onClick={() => setPricingOpen(true)}
-        >
-          {t("usage.empty.configurePricing")}
-        </Button>
       </div>
-    </div>
-  ) : (
-    <div
-      id="main-content"
-      className="flex min-h-0 flex-1 flex-col gap-8 overflow-y-auto scroll-stable px-6 pb-6 pt-1"
-    >
-      {overviewPanel}
-      {detailPanel}
-    </div>
-  );
+    ) : isEmpty ? (
+      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto scroll-stable px-6 pb-6">
+        <div className="mt-16 flex max-w-[440px] flex-col items-center gap-3 text-center">
+          <span
+            aria-hidden="true"
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-subtle text-fg-2"
+          >
+            <ChartColumn className="h-5 w-5" strokeWidth={1.5} />
+          </span>
+          <div className="flex flex-col gap-1">
+            <p className="m-0 text-section text-fg-1">
+              {t("usage.empty.title")}
+            </p>
+            <p className="m-0 text-body text-fg-2">{t("usage.empty.body")}</p>
+          </div>
+          <Button
+            type="button"
+            variant="neutral"
+            size="regular"
+            disabled={syncingSession}
+            onClick={() => void runManualSessionSync()}
+          >
+            {syncingSession && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {t("usage.sessionSync.syncNow")}
+          </Button>
+          <Button
+            type="button"
+            variant="quiet"
+            size="regular"
+            onClick={() => setPricingOpen(true)}
+          >
+            {t("usage.empty.configurePricing")}
+          </Button>
+        </div>
+      </div>
+    ) : (
+      <div
+        id="main-content"
+        className="flex min-h-0 flex-1 flex-col gap-8 overflow-y-auto scroll-stable px-6 pb-6 pt-1"
+      >
+        {overviewPanel}
+        {detailPanel}
+      </div>
+    );
 
   return (
     <div ref={containerRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -993,9 +1134,37 @@ export function UsageDashboard({
         titleExtra={
           <HelpTip title={t("nav.usage")}>{t("usage.subtitle")}</HelpTip>
         }
-        actions={headerActions}
+        actions={
+          combined && file ? (
+            <Button
+              variant="neutral"
+              size="regular"
+              onClick={() => void deviceQuery.refetch()}
+              title="重新读取多设备统计"
+            >
+              {deviceQuery.isFetching ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              {deviceQuery.isError
+                ? "读取失败 · 重试"
+                : "统计页 · " + formatRelativeTime(file.checked * 1000, t, now)}
+            </Button>
+          ) : (
+            headerActions
+          )
+        }
       />
       {filterRow}
+      {deviceQuery.isError && !combined && (
+        <button
+          className="px-6 pb-2 text-start text-caption text-fg-2"
+          onClick={() => void deviceQuery.refetch()}
+        >
+          多设备统计读取失败，当前仅显示本机。点击重试
+        </button>
+      )}
       {body}
 
       <RequestDetailPanel

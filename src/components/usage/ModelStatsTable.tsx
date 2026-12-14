@@ -22,6 +22,8 @@ import type { ModelStats, UsageRangeSelection } from "@/types/usage";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 
 interface ModelStatsTableProps {
+  deviceData?: ModelStats[];
+  groupLabel?: string;
   range: UsageRangeSelection;
   appType?: string;
   providerName?: string;
@@ -30,6 +32,8 @@ interface ModelStatsTableProps {
 }
 
 export function ModelStatsTable({
+  deviceData,
+  groupLabel,
   range,
   appType,
   providerName,
@@ -43,19 +47,20 @@ export function ModelStatsTable({
     range,
     { appType, providerName, model },
     {
+      enabled: !deviceData,
       refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
     },
   );
 
   // 默认按请求数从多到少；点表头换列、再点反过来
   const getName = useCallback((stat: ModelStats) => stat.model, []);
-  const { sort, rows, onSort } = useStatsSort(stats, getName);
+  const { sort, rows, onSort } = useStatsSort(deviceData ?? stats, getName);
   const pagination = useClientPagination(
     rows,
     JSON.stringify([range, appType, providerName, model, sort]),
   );
 
-  if (isLoading) {
+  if (isLoading && !deviceData) {
     return <div className={usageTable.skeleton} />;
   }
 
@@ -70,7 +75,7 @@ export function ModelStatsTable({
           <thead>
             <tr className={usageTable.headRow}>
               <SortableHeader sortKey="name" sort={sort} onSort={onSort}>
-                {t("usage.model")}
+                {groupLabel ?? t("usage.model")}
               </SortableHeader>
               <SortableHeader sortKey="requests" sort={sort} onSort={onSort}>
                 {t("usage.requests")}

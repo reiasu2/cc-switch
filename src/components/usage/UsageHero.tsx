@@ -23,6 +23,7 @@ import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 import type { UsageMetric } from "./rememberedChoice";
 
 interface UsageHeroProps {
+  deviceData?: UsageSummaryByApp[];
   range: UsageRangeSelection;
   appType?: string;
   providerName?: string;
@@ -205,6 +206,7 @@ function SubMetric({
  * 是可选的展示项：默认收起，点分隔线正中的箭头展开成第二行，和上面 4 列对齐。
  */
 export function UsageHero({
+  deviceData,
   range,
   appType,
   providerName,
@@ -224,6 +226,7 @@ export function UsageHero({
     range,
     { providerName, model },
     {
+      enabled: !deviceData,
       refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
     },
   );
@@ -231,7 +234,7 @@ export function UsageHero({
   // No client-side filtering: totals must match the Trend/Logs/Stats below,
   // which all go through the backend's full set of app_types. The
   // KNOWN_APP_TYPES list only governs which filter chips appear.
-  const allApps = data ?? [];
+  const allApps = deviceData ?? data ?? [];
   const summary = pickSummary(allApps, appType);
 
   const cacheWriteState = getCacheWriteAvailability(
@@ -249,7 +252,8 @@ export function UsageHero({
 
   // 加载中写「…」；这段时间一条请求都没有时，各项都写「—」（和表格的空值一致），
   // 不写 0 / 0.0%：那是「有数据、结果为零」的意思
-  const placeholder = isLoading ? "…" : requests === 0 ? "—" : undefined;
+  const placeholder =
+    isLoading && !deviceData ? "…" : requests === 0 ? "—" : undefined;
   // 命中率的分母（新增输入 + 缓存写入 + 缓存命中）为 0 时没有意义，同样写「—」
   const hitRateKnown = input + cacheWrite + cacheRead > 0;
   const tokens = (value: number) => formatTokensCompact(value, locale);

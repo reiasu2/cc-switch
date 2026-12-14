@@ -63,19 +63,9 @@ pub fn is_portable() -> bool {
         .unwrap_or(false)
 }
 
-/// Tauri updater 在 Linux 上只会替换 AppImage；deb / rpm 装的版本由系统包管理器管。
-#[cfg(target_os = "linux")]
-fn platform_supports_self_install() -> bool {
-    std::env::var_os("APPIMAGE").is_some()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn platform_supports_self_install() -> bool {
-    true
-}
-
+// This distribution only notifies about releases. Installation is user-initiated.
 pub fn auto_install_supported() -> bool {
-    !is_portable() && platform_supports_self_install()
+    false
 }
 
 fn enabled() -> bool {

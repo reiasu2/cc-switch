@@ -219,13 +219,16 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   // 应用启动时自动检查更新
   useEffect(() => {
     // 延迟1秒后检查，避免影响启动体验
-    const timer = setTimeout(() => {
+    const run = () =>
       checkUpdate().catch((err) =>
         notifyBackgroundTaskFailed("updateCheck", err),
       );
-    }, 1000);
-
-    return () => clearTimeout(timer);
+    const timer = setTimeout(run, 1000);
+    const interval = setInterval(run, 6 * 60 * 60 * 1000);
+    return () => {
+      clearTimeout(timer);
+      clearInterval(interval);
+    };
   }, [checkUpdate]);
 
   // 后端手里有下好的包，就算有更新：离线、或主窗口重建后联网检查还没成功，

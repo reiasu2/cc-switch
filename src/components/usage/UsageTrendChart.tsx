@@ -27,6 +27,7 @@ import { useSettingsQuery } from "@/lib/query";
 import type { UsageMetric } from "./rememberedChoice";
 
 interface UsageTrendChartProps {
+  deviceData?: UsageTrendStatLike[];
   range: UsageRangeSelection;
   /** 画哪个指标：由上方指标条选 */
   metric: UsageMetric;
@@ -282,6 +283,7 @@ function useContainerWidth() {
 }
 
 export function UsageTrendChart({
+  deviceData,
   range,
   metric,
   appType,
@@ -300,6 +302,7 @@ export function UsageTrendChart({
     range,
     { appType, providerName, model },
     {
+      enabled: !deviceData,
       refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
     },
   );
@@ -315,13 +318,13 @@ export function UsageTrendChart({
 
   const chartData = useMemo(
     () =>
-      buildUsageTrendChartData(trends, {
+      buildUsageTrendChartData(deviceData ?? trends, {
         isHourly,
         dateLocale,
         startDate,
         endDate,
       }),
-    [trends, isHourly, dateLocale, startDate, endDate],
+    [deviceData, trends, isHourly, dateLocale, startDate, endDate],
   );
 
   // 单指标：图只画指标条选中的那一个，单 Y 轴，标题和 tooltip 跟着走。
@@ -403,7 +406,7 @@ export function UsageTrendChart({
       </h2>
 
       <div ref={chartBoxRef} className="mt-1 h-[132px] w-full">
-        {isLoading ? (
+        {isLoading && !deviceData ? (
           <div className="flex h-full items-center justify-center">
             <Loader2 className="h-5 w-5 animate-spin text-fg-3" />
           </div>

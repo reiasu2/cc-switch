@@ -1,0 +1,152 @@
+name: CC Switch Multi
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: multi-stable
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'reiasu2/cc-switch' && github.ref == 'refs/heads/multi-device'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.stable.outputs.version }}
+      sha: ${{ steps.stable.outputs.sha }}
+      build: ${{ steps.stable.outputs.build }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: multi-device
+          fetch-depth: 0
+      - id: stable
+        name: Merge only official stable releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          upstream=farion1231/cc-switch
+          tag=$(gh api "repos/$upstream/releases/latest" --jq 'select(.draft==false and .prerelease==false) | .tag_name')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${tag#v}
+          git fetch --no-tags "https://github.com/$upstream.git" "refs/tags/$tag"
+          stable=$(git rev-parse 'FETCH_HEAD^{commit}')
+          test "$(git show "$stable:package.json" | jq -r .version)" = "$version"
+          if ! git merge-base --is-ancestor "$stable" HEAD; then
+            current=$(jq -r .version package.json)
+            test "$(printf '%s\n' "$version" "$current" | sort -V | tail -1)" = "$version"
+            test "$version" != "$current"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git merge --no-ff --no-commit "$stable" || git rev-parse --verify MERGE_HEAD
+            # Only the maintained fork workflows may run with write access.
+            git restore --source=HEAD --staged --worktree -- .github/workflows
+            if git ls-files -u -- src-tauri/tauri.conf.json | grep -q .; then
+              base=$(git merge-base HEAD "$stable")
+              file=src-tauri/tauri.conf.json
+              # Only resolve a version-only change automatically.
+              diff <(git show "$base:$file" | jq -S 'del(.version)') <(git show "$stable:$file" | jq -S 'del(.version)')
+              git show "HEAD:$file" | sed -E 's/^  "version": "[^"]+",/  "version": "'"$version"'",/' > "$file"
+              git add "$file"
+            fi
+            if test -n "$(git diff --name-only --diff-filter=U)"; then
+              git diff --name-only --diff-filter=U
+              echo "::error::Merge conflict. No changes were pushed."
+              exit 1
+            fi
+            test "$(jq -r .version package.json)" = "$version"
+            test "$(jq -r .version src-tauri/tauri.conf.json)" = "$version"
+            git commit -m "Merge official stable $tag into multi-device"
+            git push origin HEAD:refs/heads/multi-device
+          fi
+          test "$(jq -r .version src-tauri/tauri.conf.json)" = "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if gh release view "multi-$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+  build:
+    needs: sync
+    if: needs.sync.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.sync.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Prepare toolchains
+        shell: bash
+        run: |
+          corepack enable
+          corepack install
+          rustc --version
+          if [[ "$RUNNER_OS" == "macOS" ]]; then rustup target add x86_64-apple-darwin aarch64-apple-darwin; fi
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test:unit tests/components/DeviceUsage.test.ts
+      - name: Build Windows x64
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pnpm tauri build --bundles msi
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          $msi = @(Get-ChildItem -Path src-tauri/target/release/bundle/msi/*.msi)
+          if ($msi.Count -ne 1) {throw "MSI missing"}
+          New-Item -ItemType Directory -Path out | Out-Null
+          Copy-Item -LiteralPath $msi[0].FullName -Destination 'out/CC-Switch-Multi-${{ needs.sync.outputs.version }}-Windows-x64.msi'
+      - name: Build macOS Universal
+        if: runner.os == 'macOS'
+        run: |
+          pnpm tauri build --bundles app --target universal-apple-darwin
+          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/CC Switch Multi.app"
+          test -d "$app"
+          codesign --force --deep -s - "$app"
+          codesign --verify --strict --deep "$app"
+          mkdir out
+          ditto -c -k --sequesterRsrc --keepParent "$app" "out/CC-Switch-Multi-${{ needs.sync.outputs.version }}-macOS-universal.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: multi-${{ runner.os }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: [sync, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: multi-*
+          merge-multiple: true
+          path: out
+      - name: Release both platforms together
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.sync.outputs.version }}
+          SHA: ${{ needs.sync.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/multi-device" --jq .commit.sha)" = "$SHA"
+          win="CC-Switch-Multi-$VERSION-Windows-x64.msi"
+          mac="CC-Switch-Multi-$VERSION-macOS-universal.zip"
+          test -s "$win" && test -s "$mac"
+          sha256sum "$win" "$mac" > SHA256SUMS.txt
+          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v$VERSION。多设备统计从本机读取汇总，未连接时保留原有本机用量页。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"

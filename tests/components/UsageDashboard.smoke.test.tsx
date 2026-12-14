@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UsageDashboard } from "@/components/usage/UsageDashboard";
 import { emitTauriEvent } from "../msw/tauriMocks";
+import { http, HttpResponse } from "msw";
+import { server } from "../msw/server";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
 /**
@@ -144,6 +146,56 @@ describe("UsageDashboard (smoke)", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it("switches between the combined, usage-only and unmodified local views", async () => {
+    const user = userEvent.setup();
+    const client = createTestQueryClient();
+    const date = new Date(Date.now() + 8 * 3600_000).toISOString();
+    const at = Math.floor(Date.now() / 1000);
+    const one = {
+      d: date.slice(0, 10),
+      h: date.slice(11, 13),
+      a: "codex",
+      m: "engine-A",
+      n: 2,
+      ok: 2,
+      i: 10,
+      o: 120,
+      r: 90,
+      w: 0,
+      usd: 2.5,
+    };
+    const payload = {
+      version: 1,
+      local: "windows",
+      checked: at,
+      notice: "",
+      thirdNotice: "",
+      devices: [
+        { id: "windows", at, rows: [one] },
+        { id: "mac", at, rows: [one] },
+        { id: "windows2", at, rows: [{ ...one, m: "engine-B", usd: 3.25 }] },
+      ],
+    };
+    server.use(
+      http.post("http://tauri.local/get_device_usage", () =>
+        HttpResponse.json(JSON.stringify(payload)),
+      ),
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <UsageDashboard />
+      </QueryClientProvider>,
+    );
+    const scope = await screen.findByRole("combobox", { name: "设备" });
+    expect(screen.getByText("$8.25")).toBeInTheDocument();
+    await user.selectOptions(scope, "windows2");
+    expect(screen.queryByText("engine-A")).not.toBeInTheDocument();
+    expect(screen.getAllByText("$3.25").length).toBeGreaterThan(0);
+    await user.selectOptions(scope, "windows");
+    expect(await screen.findByText("$42.10")).toBeInTheDocument();
+    client.clear();
   });
 
   it("scans session logs on open and shows imported usage via the backend event", async () => {

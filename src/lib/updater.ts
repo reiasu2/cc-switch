@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { z } from "zod";
 
 export type UpdateChannel = "stable" | "beta";
 
@@ -48,22 +49,36 @@ export async function checkForUpdate(
 ): Promise<
   { status: "up-to-date" } | { status: "available"; info: UpdateInfo }
 > {
-  // 动态引入，避免在未安装插件时导致打包期问题
-  const { check } = await import("@tauri-apps/plugin-updater");
-
-  const currentVersion = await getCurrentVersion();
-  const update = await check({ timeout: opts.timeout ?? 30000 } as any);
-
-  if (!update) {
-    return { status: "up-to-date" };
-  }
-
-  const info: UpdateInfo = {
-    currentVersion,
-    availableVersion: (update as any).version ?? "",
-    notes: (update as any).notes,
-    pubDate: (update as any).date,
+  const currentVersion = await getVersion();
+  const response = await fetch(
+    "https://api.github.com/repos/reiasu2/cc-switch/releases/latest",
+    {
+      credentials: "omit",
+      cache: "no-store",
+      signal: AbortSignal.timeout(opts.timeout ?? 30000),
+    },
+  );
+  if (response.status === 404) return { status: "up-to-date" };
+  if (!response.ok) throw new Error("GitHub Releases HTTP " + response.status);
+  const release = z
+    .object({
+      tag_name: z.string().regex(/^multi-v\d+\.\d+\.\d+$/),
+      published_at: z.string(),
+    })
+    .parse(await response.json());
+  const availableVersion = release.tag_name.slice("multi-v".length);
+  const current = currentVersion.split(".").map(Number);
+  const next = availableVersion.split(".").map(Number);
+  const i = next.findIndex((n, j) => n !== current[j]);
+  if (i < 0 || next[i] < current[i]) return { status: "up-to-date" };
+  return {
+    status: "available",
+    info: {
+      currentVersion,
+      availableVersion,
+      pubDate: release.published_at,
+      notes:
+        "CC Switch Multi 新版已构建。打开发布页下载对应系统的安装包，确认后更新。",
+    },
   };
-
-  return { status: "available", info };
 }
