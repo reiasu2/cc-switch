@@ -74,10 +74,10 @@ jobs:
             git push origin HEAD:refs/heads/multi-device
           fi
           test "$(jq -r .version src-tauri/tauri.conf.json)" = "$version"
-          # Multi has one patch release after the initial upstream-based build.
+          # Multi has two patch releases after the initial upstream-based build.
           # Keep the upstream version in source control for future merges.
           echo "upstream=$version" >> "$GITHUB_OUTPUT"
-          version="${version%.*}.$(( ${version##*.} + 1 ))"
+          version="${version%.*}.$(( ${version##*.} + 2 ))"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           source=$(git rev-parse HEAD)
@@ -258,4 +258,4 @@ jobs:
           fi
           test "$actual" = "$SOURCE"
           shasum -a 256 -c SHA256SUMS.txt
-          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${UPSTREAM}。修复 GitHub 文件接口转换二进制内容造成的接收公钥错误。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"
+          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${UPSTREAM}。修复接收公钥读取，所有设备固定读写 main 数据分支，默认分支可独立用于仓库说明。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"

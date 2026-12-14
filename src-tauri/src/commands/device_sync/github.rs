@@ -9,6 +9,8 @@ pub(super) const PRIVATE: &str = "cc-switch-private";
 pub(super) const INBOX: &str = "cc-switch-usage-win2";
 const API: &str = "https://api.github.com";
 const RECEIVER: &str = "receiver-v1.pub";
+// The default branch is reserved for the repository overview.
+const DATA_BRANCH: &str = "main";
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Login {
@@ -130,7 +132,10 @@ impl Login {
     // GET /contents can transcode short binary files. Only use it for the object ID.
     pub async fn revision(&self, repo: &str, path: &str) -> Result<Option<String>> {
         let Some(response) = self
-            .get(&format!("repos/{}/{repo}/contents/{path}", self.owner))
+            .get(&format!(
+                "repos/{}/{repo}/contents/{path}?ref={DATA_BRANCH}",
+                self.owner
+            ))
             .await?
         else {
             return Ok(None);
@@ -159,7 +164,11 @@ impl Login {
         data: &[u8],
     ) -> Result<String> {
         ensure!(data.len() <= LIMIT, "同步分片过大");
-        let mut body = serde_json::json!({"message":"Update encrypted snapshot","content":STANDARD.encode(data)});
+        let mut body = serde_json::json!({
+            "message": "Update encrypted snapshot on data branch",
+            "content": STANDARD.encode(data),
+            "branch": DATA_BRANCH
+        });
         if let Some(sha) = previous {
             body["sha"] = sha.into()
         }
