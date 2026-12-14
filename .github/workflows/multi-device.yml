@@ -135,6 +135,13 @@ jobs:
             json.version = version;
             fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
           }
+          // Windows file properties and Rust use the crate version.
+          for (const file of ["src-tauri/Cargo.toml", "src-tauri/Cargo.lock"]) {
+            const toml = fs.readFileSync(file, "utf8");
+            const appVersion = /^(name = "cc-switch"\r?\nversion = ")\d+\.\d+\.\d+"/m;
+            if (!appVersion.test(toml)) throw new Error("Missing app version in " + file);
+            fs.writeFileSync(file, toml.replace(appVersion, (_, prefix) => prefix + version + '"'));
+          }
           NODE
           pnpm install --frozen-lockfile
           pnpm typecheck
@@ -153,6 +160,8 @@ jobs:
         run: |
           pnpm tauri build --bundles msi
           if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          $exe = Get-Item -LiteralPath src-tauri/target/release/cc-switch.exe
+          if ($exe.VersionInfo.ProductVersion -ne '${{ needs.sync.outputs.version }}') {throw "Windows executable version mismatch"}
           $msi = @(Get-ChildItem -Path src-tauri/target/release/bundle/msi/*.msi)
           if ($msi.Count -ne 1) {throw "MSI missing"}
           New-Item -ItemType Directory -Path out | Out-Null
