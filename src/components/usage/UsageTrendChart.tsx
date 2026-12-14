@@ -20,7 +20,12 @@ import {
   parseFiniteNumber,
   resolveTrendChartType,
 } from "./format";
-import { resolveUsageRange } from "@/lib/usageRange";
+import {
+  resolveUsageRange,
+  usageClock,
+  usageDayStart,
+  USAGE_TIME_ZONE,
+} from "@/lib/usageRange";
 import type { UsageRangeSelection } from "@/types/usage";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 import { useSettingsQuery } from "@/lib/query";
@@ -108,17 +113,16 @@ export function buildUsageTrendChartData(
   },
 ): UsageTrendChartPoint[] {
   const { isHourly, dateLocale, startDate, endDate } = options;
-  const startYear = new Date(startDate * 1000).getFullYear();
-  const endYear = new Date(endDate * 1000).getFullYear();
+  const startYear = usageClock(startDate * 1000).getUTCFullYear();
+  const endYear = usageClock(endDate * 1000).getUTCFullYear();
   const spansMultipleYears = startYear !== endYear;
   // 按小时时刻度只写钟点（日期在标题和时间范围里已经有）；跨天的范围在 0 点那格写日期，标出换日
-  const spansMultipleDays =
-    new Date(startDate * 1000).toDateString() !==
-    new Date(endDate * 1000).toDateString();
+  const spansMultipleDays = usageDayStart(startDate) !== usageDayStart(endDate);
 
   return (
     trends?.map((stat) => {
       const pointDate = new Date(stat.date);
+      const hour = usageClock(pointDate.getTime()).getUTCHours();
       const cost = parseFiniteNumber(stat.totalCost);
       // Prefer a stable unique key from the source timestamp / date string.
       // Falling back to ISO keeps categories unique even if the backend
@@ -126,6 +130,8 @@ export function buildUsageTrendChartData(
       const xKey = stat.date;
       const tooltipLabel = isHourly
         ? pointDate.toLocaleString(dateLocale, {
+            hourCycle: "h23",
+            timeZone: USAGE_TIME_ZONE,
             year: "numeric",
             month: "2-digit",
             day: "2-digit",
@@ -133,28 +139,33 @@ export function buildUsageTrendChartData(
             minute: "2-digit",
           })
         : pointDate.toLocaleDateString(dateLocale, {
+            timeZone: USAGE_TIME_ZONE,
             year: "numeric",
             month: "2-digit",
             day: "2-digit",
           });
       const label = isHourly
-        ? spansMultipleDays && pointDate.getHours() === 0
+        ? spansMultipleDays && hour === 0
           ? pointDate.toLocaleDateString(dateLocale, {
+              timeZone: USAGE_TIME_ZONE,
               month: "2-digit",
               day: "2-digit",
             })
           : pointDate.toLocaleTimeString(dateLocale, {
+              timeZone: USAGE_TIME_ZONE,
               hour: "2-digit",
               minute: "2-digit",
               hourCycle: "h23",
             })
         : spansMultipleYears
           ? pointDate.toLocaleDateString(dateLocale, {
+              timeZone: USAGE_TIME_ZONE,
               year: "2-digit",
               month: "2-digit",
               day: "2-digit",
             })
           : pointDate.toLocaleDateString(dateLocale, {
+              timeZone: USAGE_TIME_ZONE,
               month: "2-digit",
               day: "2-digit",
             });
@@ -164,7 +175,7 @@ export function buildUsageTrendChartData(
         rawDate: stat.date,
         label,
         tooltipLabel,
-        hour: pointDate.getHours(),
+        hour,
         inputTokens: stat.totalInputTokens,
         outputTokens: stat.totalOutputTokens,
         cacheCreationTokens: stat.totalCacheCreationTokens,

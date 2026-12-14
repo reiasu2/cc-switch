@@ -5,23 +5,16 @@
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::sql_helpers::{fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH};
-use crate::services::usage_stats::effective_usage_log_filter;
-use chrono::{Duration, Local, TimeZone};
+use crate::services::usage_stats::{effective_usage_log_filter, BEIJING};
+use chrono::{Duration, TimeZone, Utc};
 
-/// Compute the rollup/prune cutoff aligned to a local-day boundary.
-///
-/// Anything strictly older than the returned timestamp will be aggregated into
-/// `usage_daily_rollups` and deleted from `proxy_request_logs`. Aligning to the
-/// next local midnight after `(now - retain_days)` guarantees that the youngest
-/// rollup row always represents a *complete* local day. Without this alignment
-/// the cutoff falls mid-day, leaving the day half-rolled-up and half-pruned —
-/// which would silently under-count any range query that touches that day
-/// after `compute_rollup_date_bounds` trims partial-coverage rollup days.
-fn compute_local_midnight_cutoff(
-    now: chrono::DateTime<Local>,
+/// Roll up complete Beijing days so range queries never need partial daily rows.
+fn compute_beijing_midnight_cutoff(
+    now: chrono::DateTime<Utc>,
     retain_days: i64,
 ) -> Result<i64, AppError> {
     let target_day = now
+        .with_timezone(&BEIJING)
         .checked_sub_signed(Duration::days(retain_days))
         .ok_or_else(|| AppError::Database("rollup cutoff overflow".to_string()))?
         .date_naive();
@@ -34,25 +27,11 @@ fn compute_local_midnight_cutoff(
         .and_hms_opt(0, 0, 0)
         .ok_or_else(|| AppError::Database("rollup cutoff midnight overflow".to_string()))?;
 
-    let local_dt = match Local.from_local_datetime(&naive_midnight) {
-        chrono::LocalResult::Single(dt) => dt,
-        chrono::LocalResult::Ambiguous(earliest, _) => earliest,
-        chrono::LocalResult::None => {
-            // DST gap: fall back to one hour later, which always exists.
-            let bumped = naive_midnight + Duration::hours(1);
-            match Local.from_local_datetime(&bumped) {
-                chrono::LocalResult::Single(dt) => dt,
-                chrono::LocalResult::Ambiguous(earliest, _) => earliest,
-                chrono::LocalResult::None => {
-                    return Err(AppError::Database(
-                        "rollup cutoff fell into DST gap".to_string(),
-                    ))
-                }
-            }
-        }
-    };
-
-    Ok(local_dt.timestamp())
+    BEIJING
+        .from_local_datetime(&naive_midnight)
+        .single()
+        .map(|midnight| midnight.timestamp())
+        .ok_or_else(|| AppError::Database("rollup cutoff timestamp overflow".to_string()))
 }
 
 impl Database {
@@ -60,7 +39,7 @@ impl Database {
     /// then delete the aggregated detail rows.
     /// Returns the number of deleted detail rows.
     pub fn rollup_and_prune(&self, retain_days: i64) -> Result<u64, AppError> {
-        let cutoff = compute_local_midnight_cutoff(Local::now(), retain_days)?;
+        let cutoff = compute_beijing_midnight_cutoff(Utc::now(), retain_days)?;
         let conn = lock_conn!(self.conn);
 
         // Check if there are any rows to process
@@ -145,7 +124,7 @@ impl Database {
                     ELSE 0 END
             FROM (
                 SELECT
-                    date(l.created_at, 'unixepoch', 'localtime') as d,
+                    date(l.created_at, 'unixepoch', '+8 hours') as d,
                     l.app_type as a, l.provider_id as p, l.model as m,
                     COALESCE(l.request_model, '') as rm,
                     COALESCE(l.pricing_model, '') as pm,
@@ -196,46 +175,45 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_local_midnight_cutoff;
+    use super::{compute_beijing_midnight_cutoff, BEIJING};
     use crate::database::Database;
     use crate::error::AppError;
-    use chrono::{Local, TimeZone};
+    use chrono::{FixedOffset, TimeZone};
 
-    fn local_dt(
+    fn beijing_dt(
         year: i32,
         month: u32,
         day: u32,
         hour: u32,
         minute: u32,
         second: u32,
-    ) -> chrono::DateTime<Local> {
-        match Local.with_ymd_and_hms(year, month, day, hour, minute, second) {
-            chrono::LocalResult::Single(dt) => dt,
-            chrono::LocalResult::Ambiguous(earliest, _) => earliest,
-            chrono::LocalResult::None => panic!("invalid local datetime in test fixture"),
-        }
+    ) -> chrono::DateTime<FixedOffset> {
+        BEIJING
+            .with_ymd_and_hms(year, month, day, hour, minute, second)
+            .single()
+            .unwrap()
     }
 
     #[test]
-    fn cutoff_is_aligned_to_local_midnight_after_target_day() -> Result<(), AppError> {
-        // now = 2026-04-16 14:32:17 local; retain_days = 30
-        // target day = 2026-03-17; cutoff should be 2026-03-18 00:00 local.
-        let now = local_dt(2026, 4, 16, 14, 32, 17);
-        let cutoff_ts = compute_local_midnight_cutoff(now, 30)?;
-        let cutoff_dt = Local.timestamp_opt(cutoff_ts, 0).single().unwrap();
-        let expected = local_dt(2026, 3, 18, 0, 0, 0);
+    fn cutoff_is_aligned_to_beijing_midnight_after_target_day() -> Result<(), AppError> {
+        // now = 2026-04-16 14:32:17 UTC+8; retain_days = 30
+        // target day = 2026-03-17; cutoff should be 2026-03-18 00:00 UTC+8.
+        let now = beijing_dt(2026, 4, 16, 14, 32, 17);
+        let cutoff_ts = compute_beijing_midnight_cutoff(now.to_utc(), 30)?;
+        let cutoff_dt = BEIJING.timestamp_opt(cutoff_ts, 0).single().unwrap();
+        let expected = beijing_dt(2026, 3, 18, 0, 0, 0);
         assert_eq!(cutoff_dt, expected);
         Ok(())
     }
 
     #[test]
-    fn cutoff_at_local_midnight_now_still_lands_on_midnight() -> Result<(), AppError> {
-        // If `now` is itself local midnight, the math should not introduce drift.
-        let now = local_dt(2026, 4, 16, 0, 0, 0);
-        let cutoff_ts = compute_local_midnight_cutoff(now, 7)?;
-        let cutoff_dt = Local.timestamp_opt(cutoff_ts, 0).single().unwrap();
-        // (2026-04-16 - 7d) = 2026-04-09; cutoff = 2026-04-10 00:00 local.
-        let expected = local_dt(2026, 4, 10, 0, 0, 0);
+    fn cutoff_at_beijing_midnight_now_still_lands_on_midnight() -> Result<(), AppError> {
+        // If `now` is itself midnight in Beijing, the math should not introduce drift.
+        let now = beijing_dt(2026, 4, 16, 0, 0, 0);
+        let cutoff_ts = compute_beijing_midnight_cutoff(now.to_utc(), 7)?;
+        let cutoff_dt = BEIJING.timestamp_opt(cutoff_ts, 0).single().unwrap();
+        // (2026-04-16 - 7d) = 2026-04-09; cutoff = 2026-04-10 00:00 UTC+8.
+        let expected = beijing_dt(2026, 4, 10, 0, 0, 0);
         assert_eq!(cutoff_dt, expected);
         Ok(())
     }
@@ -542,10 +520,10 @@ mod tests {
 
         {
             let conn = crate::database::lock_conn!(db.conn);
-            let date_str = Local
+            let date_str = BEIJING
                 .timestamp_opt(old_ts, 0)
                 .single()
-                .expect("old timestamp should be a valid local datetime")
+                .expect("old timestamp should be a valid datetime")
                 .format("%Y-%m-%d")
                 .to_string();
             conn.execute(

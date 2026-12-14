@@ -8,6 +8,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Loader2, X } from "lucide-react";
+import { usageClock, usageDayStart, USAGE_TIME_ZONE } from "@/lib/usageRange";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { useUsageFirstDate, useUsageTrends } from "@/lib/query/usage";
@@ -79,29 +80,24 @@ interface HoverState {
 }
 
 function startOfDay(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  return new Date(usageDayStart(date.getTime() / 1000) * 1000);
 }
 
 function dayKey(date: Date): string {
-  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+  return usageClock(date.getTime()).toISOString().slice(0, 10);
 }
 
 /** 周一为一周第一天：0 = 周一 … 6 = 周日 */
 function weekdayIndex(date: Date): number {
-  return (date.getDay() + 6) % 7;
+  return (usageClock(date.getTime()).getUTCDay() + 6) % 7;
 }
 
-/** 两个本地日期相差的天数（按 UTC 日历算，不受夏令时影响） */
 function daysBetween(from: Date, to: Date): number {
-  return Math.round(
-    (Date.UTC(to.getFullYear(), to.getMonth(), to.getDate()) -
-      Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) /
-      DAY_MS,
-  );
+  return (startOfDay(to).getTime() - startOfDay(from).getTime()) / DAY_MS;
 }
 
 function addDays(date: Date, days: number): Date {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+  return new Date(startOfDay(date).getTime() + days * DAY_MS);
 }
 
 /**
@@ -118,13 +114,8 @@ function spanCountFor(
   firstDate: string | null | undefined,
   today: Date,
 ): number {
-  const match = firstDate ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(firstDate) : null;
-  if (!match) return 1;
-  const first = new Date(
-    Number(match[1]),
-    Number(match[2]) - 1,
-    Number(match[3]),
-  );
+  if (!firstDate || !/^\d{4}-\d{2}-\d{2}$/.test(firstDate)) return 1;
+  const first = new Date(firstDate + "T00:00:00+08:00");
   const before = daysBetween(first, spanStart(today, 0));
   return before > 0 ? 1 + Math.ceil(before / (WEEKS * 7)) : 1;
 }
@@ -143,7 +134,7 @@ function metricValue(
   );
 }
 
-/** 热力图选中的连续本地日期闭区间 `[start, end]`（均为本地零点） */
+/** 热力图选中的连续北京时间日期闭区间 `[start, end]`（均为北京时间零点） */
 export interface HeatmapDayRange {
   start: Date;
   end: Date;
@@ -163,7 +154,7 @@ export interface HeatmapRangeSummary {
   hitRate: number | null;
 }
 
-/** 把任意顺序的两个日期归一化为闭区间 `[较早, 较晚]`（本地日历零点） */
+/** 把任意顺序的两个日期归一化为闭区间 `[较早, 较晚]`（北京时间零点） */
 export function normalizeHeatmapRange(a: Date, b: Date): HeatmapDayRange {
   const start = startOfDay(a);
   const end = startOfDay(b);
@@ -250,33 +241,15 @@ export function isHeatmapRangeEndpoint(
 
 /**
  * 转为后端 `get_usage_trends` / 主筛选器识别的闭区间秒级时间戳：
- * 起点必须严格对齐本地 00:00:00、终点对齐 23:59:59，后端 `compute_rollup_date_bounds`
+ * 起点必须严格对齐北京时间 00:00:00、终点对齐 23:59:59，后端 `compute_rollup_date_bounds`
  * 才会将超过 30 天的每日汇总行（usage_daily_rollups）纳入统计。
  */
 export function buildHeatmapUsageSelection(
   range: HeatmapDayRange,
 ): UsageRangeSelection {
   const { start, end } = normalizeHeatmapRange(range.start, range.end);
-  const customStartDate = Math.floor(
-    new Date(
-      start.getFullYear(),
-      start.getMonth(),
-      start.getDate(),
-      0,
-      0,
-      0,
-    ).getTime() / 1000,
-  );
-  const customEndDate = Math.floor(
-    new Date(
-      end.getFullYear(),
-      end.getMonth(),
-      end.getDate(),
-      23,
-      59,
-      59,
-    ).getTime() / 1000,
-  );
+  const customStartDate = start.getTime() / 1000;
+  const customEndDate = (end.getTime() + DAY_MS) / 1000 - 1;
   return {
     preset: "custom",
     customStartDate,
@@ -478,13 +451,15 @@ const FIRST_LABEL_MIN_COLUMNS = 3;
  */
 export function monthLabelsOf(weeks: { date: Date }[][]): (number | null)[] {
   const labels = weeks.map((column) => {
-    const first = column.find((cell) => cell.date.getDate() === 1);
-    return first ? first.date.getMonth() + 1 : null;
+    const first = column.find(
+      (cell) => usageClock(cell.date.getTime()).getUTCDate() === 1,
+    );
+    return first ? usageClock(first.date.getTime()).getUTCMonth() + 1 : null;
   });
   if (labels.length > 0 && labels[0] == null) {
     const next = labels.findIndex((label) => label != null);
     if (next === -1 || next >= FIRST_LABEL_MIN_COLUMNS) {
-      labels[0] = weeks[0][0].date.getMonth() + 1;
+      labels[0] = usageClock(weeks[0][0].date.getTime()).getUTCMonth() + 1;
     }
   }
   return labels;
@@ -604,6 +579,7 @@ export function UsageHeatmap({
   const shortDayFormatter = useMemo(
     () =>
       new Intl.DateTimeFormat(locale, {
+        timeZone: USAGE_TIME_ZONE,
         year: "numeric",
         month: "short",
         day: "numeric",
@@ -613,6 +589,7 @@ export function UsageHeatmap({
   const fullDayFormatter = useMemo(
     () =>
       new Intl.DateTimeFormat(locale, {
+        timeZone: USAGE_TIME_ZONE,
         year: "numeric",
         month: "long",
         day: "numeric",
@@ -621,13 +598,18 @@ export function UsageHeatmap({
     [locale],
   );
   const monthFormatter = useMemo(
-    () => new Intl.DateTimeFormat(locale, { month: "short" }),
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        timeZone: USAGE_TIME_ZONE,
+        month: "short",
+      }),
     [locale],
   );
   const weekdayLabels = useMemo(() => {
     // 2024-01-01 是周一
     return Array.from({ length: 7 }, (_, d) =>
-      new Date(2024, 0, 1 + d).toLocaleDateString(locale, {
+      new Date(Date.UTC(2024, 0, 1 + d)).toLocaleDateString(locale, {
+        timeZone: USAGE_TIME_ZONE,
         weekday: "short",
       }),
     );
@@ -755,7 +737,7 @@ export function UsageHeatmap({
                   >
                     {span.monthLabels[w] != null
                       ? monthFormatter.format(
-                          new Date(2024, span.monthLabels[w]! - 1, 1),
+                          new Date(Date.UTC(2024, span.monthLabels[w]! - 1, 1)),
                         )
                       : ""}
                   </span>

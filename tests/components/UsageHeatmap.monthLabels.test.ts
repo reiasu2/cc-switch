@@ -5,7 +5,7 @@ import { monthLabelsOf } from "@/components/usage/UsageHeatmap";
 function weeksFrom(year: number, month: number, day: number, count: number) {
   return Array.from({ length: count }, (_, w) =>
     Array.from({ length: 7 }, (_, d) => ({
-      date: new Date(year, month - 1, day + w * 7 + d),
+      date: new Date(Date.UTC(year, month - 1, day + w * 7 + d, -8)),
     })),
   );
 }

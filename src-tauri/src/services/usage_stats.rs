@@ -9,13 +9,16 @@ use crate::services::sql_helpers::{
     fresh_input_sql, real_total_tokens_sql, INPUT_TOKEN_SEMANTICS_FRESH,
     INPUT_TOKEN_SEMANTICS_LEGACY, INPUT_TOKEN_SEMANTICS_TOTAL,
 };
-use chrono::{Local, NaiveDate, TimeZone, Timelike};
+use chrono::{FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 use std::collections::{HashMap, VecDeque};
 use std::str::FromStr;
 use std::sync::LazyLock;
+
+// Match the UTC+8 calendar used by device_sync/usage.sql on every host.
+pub(crate) const BEIJING: FixedOffset = FixedOffset::east_opt(8 * 3600).unwrap();
 
 /// 使用量汇总
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -666,7 +669,7 @@ impl UsageFilter<'_> {
         Ok(conditions)
     }
 
-    /// 汇总表 `r`（providers 别名 `p2`）：只算被范围完整覆盖的本地自然日，再加筛选。
+    /// 汇总表 `r`（providers 别名 `p2`）：只算被范围完整覆盖的北京时间自然日，再加筛选。
     fn rollup_where(
         &self,
         conn: &Connection,
@@ -1186,11 +1189,11 @@ struct RollupDateBounds {
     is_empty: bool,
 }
 
-fn local_datetime_from_timestamp(ts: i64) -> Result<chrono::DateTime<Local>, AppError> {
-    Local
+fn usage_datetime_from_timestamp(ts: i64) -> Result<chrono::DateTime<FixedOffset>, AppError> {
+    BEIJING
         .timestamp_opt(ts, 0)
         .single()
-        .ok_or_else(|| AppError::Database(format!("无法解析本地时间戳: {ts}")))
+        .ok_or_else(|| AppError::Database(format!("无法解析用量时间戳: {ts}")))
 }
 
 fn compute_rollup_date_bounds(
@@ -1199,7 +1202,7 @@ fn compute_rollup_date_bounds(
 ) -> Result<RollupDateBounds, AppError> {
     let start = match start_ts {
         Some(ts) => {
-            let local = local_datetime_from_timestamp(ts)?;
+            let local = usage_datetime_from_timestamp(ts)?;
             let day = local.date_naive();
             if local.time().num_seconds_from_midnight() == 0 {
                 Some(day.format("%Y-%m-%d").to_string())
@@ -1213,7 +1216,7 @@ fn compute_rollup_date_bounds(
 
     let end = match end_ts {
         Some(ts) => {
-            let local = local_datetime_from_timestamp(ts)?;
+            let local = usage_datetime_from_timestamp(ts)?;
             let day = local.date_naive();
             if local.time().hour() == 23 && local.time().minute() == 59 {
                 Some(day.format("%Y-%m-%d").to_string())
@@ -1249,19 +1252,6 @@ fn push_rollup_date_filters(conditions: &mut SqlWhere, column: &str, bounds: &Ro
     }
 }
 
-fn local_day_start_rfc3339(day: NaiveDate) -> String {
-    let local_midnight = day
-        .and_hms_opt(0, 0, 0)
-        .and_then(|naive| match Local.from_local_datetime(&naive) {
-            chrono::LocalResult::Single(dt) => Some(dt),
-            chrono::LocalResult::Ambiguous(earliest, _) => Some(earliest),
-            chrono::LocalResult::None => None,
-        })
-        .unwrap_or_else(Local::now);
-
-    local_midnight.to_rfc3339()
-}
-
 impl Database {
     /// 获取使用量汇总
     pub fn get_usage_summary(
@@ -1285,7 +1275,7 @@ impl Database {
             .into_where();
         let detail_join = filter.join("l", "p");
 
-        // Only include rolled-up rows for full local days that are fully covered by the range.
+        // Only include rolled-up rows for full Beijing days that are fully covered by the range.
         let rollup_bounds = compute_rollup_date_bounds(start_date, end_date)?;
         let (rollup_where, rollup_params) =
             filter.rollup_where(&conn, &rollup_bounds)?.into_where();
@@ -1516,10 +1506,10 @@ impl Database {
             pricing: OnceCell::new(),
         };
 
-        let end_ts = end_date.unwrap_or_else(|| Local::now().timestamp());
+        let end_ts = end_date.unwrap_or_else(|| Utc::now().timestamp());
         let mut start_ts = start_date.unwrap_or_else(|| end_ts - 24 * 60 * 60);
 
-        if start_ts >= end_ts {
+        if start_ts > end_ts {
             start_ts = end_ts - 24 * 60 * 60;
         }
 
@@ -1599,7 +1589,7 @@ impl Database {
             let mut stats = Vec::with_capacity(bucket_count as usize);
             for i in 0..bucket_count {
                 let bucket_start_ts = start_ts + i * bucket_seconds;
-                let bucket_start = local_datetime_from_timestamp(bucket_start_ts)?;
+                let bucket_start = usage_datetime_from_timestamp(bucket_start_ts)?;
                 let date = bucket_start.to_rfc3339();
 
                 if let Some(mut stat) = map.remove(&i) {
@@ -1622,8 +1612,8 @@ impl Database {
             return Ok(stats);
         }
 
-        let start_day = local_datetime_from_timestamp(start_ts)?.date_naive();
-        let end_day = local_datetime_from_timestamp(end_ts)?.date_naive();
+        let start_day = usage_datetime_from_timestamp(start_ts)?.date_naive();
+        let end_day = usage_datetime_from_timestamp(end_ts)?.date_naive();
         let bucket_count = (end_day.signed_duration_since(start_day).num_days() + 1) as usize;
 
         let mut extra = SqlWhere::default();
@@ -1636,7 +1626,7 @@ impl Database {
         let fresh_input = fresh_input_sql("l");
         let detail_sql = format!(
             "SELECT
-                date(l.created_at, 'unixepoch', 'localtime') as bucket_date,
+                date(l.created_at, 'unixepoch', '+8 hours') as bucket_date,
                 COUNT(*) as request_count,
                 COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost,
                 COALESCE(SUM({fresh_input} + l.output_tokens), 0) as total_tokens,
@@ -1751,7 +1741,7 @@ impl Database {
         let mut stats = Vec::with_capacity(bucket_count);
         let mut current_day = start_day;
         for _ in 0..bucket_count {
-            let date = local_day_start_rfc3339(current_day);
+            let date = format!("{current_day}T00:00:00{BEIJING}");
 
             if let Some(mut stat) = map.remove(&current_day) {
                 stat.date = date;
@@ -1775,7 +1765,7 @@ impl Database {
         Ok(stats)
     }
 
-    /// 最早有用量记录的那一天（本地日期 `YYYY-MM-DD`），明细和日聚合一起看；没有记录时为 `None`。
+    /// 最早有用量记录的那一天（北京时间日期 `YYYY-MM-DD`），明细和日聚合一起看；没有记录时为 `None`。
     ///
     /// 给「全部」的按年热力图定起始年份用，所以不套跨源去重：被去重掉的会话行
     /// 和对应的代理行只差几分钟，不会改变最早的日期。
@@ -1807,7 +1797,7 @@ impl Database {
             |row| row.get(0),
         )?;
         let first_detail = first_detail_ts
-            .map(|ts| local_datetime_from_timestamp(ts).map(|dt| dt.date_naive()))
+            .map(|ts| usage_datetime_from_timestamp(ts).map(|dt| dt.date_naive()))
             .transpose()?;
 
         let mut rollup = SqlWhere::default();

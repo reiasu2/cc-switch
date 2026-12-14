@@ -20,6 +20,7 @@ import {
   type RequestLog,
   type UsageRangeSelection,
 } from "@/types/usage";
+import { usageClock, usageDayStart } from "@/lib/usageRange";
 import { cn } from "@/lib/utils";
 import {
   fmtInt,
@@ -69,31 +70,26 @@ interface RequestLogTableProps {
 
 const pad2 = (value: number) => String(value).padStart(2, "0");
 
-const isSameLocalDay = (a: Date, b: Date) =>
-  a.getFullYear() === b.getFullYear() &&
-  a.getMonth() === b.getMonth() &&
-  a.getDate() === b.getDate();
-
 /**
- * 表格里的时间：今天（本地时区）只显示时刻「14:32:05」，
+ * 表格里的时间：今天（北京时间）只显示时刻「14:32:05」，
  * 别的日子显示「09-30 14:21」。完整时间放在悬停提示和详情抽屉里。
  */
 export function formatLogTime(createdAt: number, now = new Date()): string {
-  const date = new Date(createdAt * 1000);
-  const clock = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-  if (isSameLocalDay(date, now)) {
-    return `${clock}:${pad2(date.getSeconds())}`;
+  const date = usageClock(createdAt * 1000);
+  const clock = `${pad2(date.getUTCHours())}:${pad2(date.getUTCMinutes())}`;
+  if (usageDayStart(createdAt) === usageDayStart(now.getTime() / 1000)) {
+    return `${clock}:${pad2(date.getUTCSeconds())}`;
   }
-  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${clock}`;
+  return `${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())} ${clock}`;
 }
 
-/** 「2026-09-30 14:21:05」：悬停时看完整的本地时间。 */
+/** 「2026-09-30 14:21:05」：悬停时看完整的北京时间。 */
 export function formatLogFullTime(createdAt: number): string {
-  const date = new Date(createdAt * 1000);
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(
-    date.getDate(),
-  )} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(
-    date.getSeconds(),
+  const date = usageClock(createdAt * 1000);
+  return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(
+    date.getUTCDate(),
+  )} ${pad2(date.getUTCHours())}:${pad2(date.getUTCMinutes())}:${pad2(
+    date.getUTCSeconds(),
   )}`;
 }
 

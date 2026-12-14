@@ -86,14 +86,15 @@ describe("hourly tick labels", () => {
   });
 
   it("shows only the hour within one day, and the date where a new day starts", () => {
-    const at = (h: number, d = 22) => new Date(2026, 9, d, h).toISOString();
+    const at = (h: number, d = 22) =>
+      new Date(Date.UTC(2026, 9, d, h - 8)).toISOString();
     const sec = (date: Date) => Math.floor(date.getTime() / 1000);
 
     const sameDay = buildUsageTrendChartData([hour(at(1)), hour(at(13))], {
       isHourly: true,
       dateLocale: "en-US",
-      startDate: sec(new Date(2026, 9, 22, 0)),
-      endDate: sec(new Date(2026, 9, 22, 23, 59)),
+      startDate: sec(new Date("2026-10-22T00:00:00+08:00")),
+      endDate: sec(new Date("2026-10-22T23:59:00+08:00")),
     });
     expect(sameDay.map((p) => p.label)).toEqual(["01:00", "13:00"]);
     // 悬停提示仍然写全日期
@@ -104,8 +105,8 @@ describe("hourly tick labels", () => {
       {
         isHourly: true,
         dateLocale: "en-US",
-        startDate: sec(new Date(2026, 9, 21, 20)),
-        endDate: sec(new Date(2026, 9, 22, 20)),
+        startDate: sec(new Date("2026-10-21T20:00:00+08:00")),
+        endDate: sec(new Date("2026-10-22T20:00:00+08:00")),
       },
     );
     expect(acrossMidnight.map((p) => p.label)).toEqual([

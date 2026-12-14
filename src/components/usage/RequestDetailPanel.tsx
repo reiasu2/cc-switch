@@ -15,6 +15,7 @@ import { useRequestDetail } from "@/lib/query/usage";
 import { copyText } from "@/lib/clipboard";
 import { toast } from "@/lib/toast";
 import { isUnpricedUsage, type RequestLog } from "@/types/usage";
+import { USAGE_TIME_ZONE } from "@/lib/usageRange";
 import { cn } from "@/lib/utils";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -133,7 +134,9 @@ function useDetailSections(request: RequestLog) {
     {
       key: "time",
       label: t("usage.time"),
-      value: new Date(request.createdAt * 1000).toLocaleString(locale),
+      value: new Date(request.createdAt * 1000).toLocaleString(locale, {
+        timeZone: USAGE_TIME_ZONE,
+      }),
     },
     {
       key: "app",

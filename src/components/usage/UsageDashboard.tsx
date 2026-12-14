@@ -55,7 +55,11 @@ import { useAppDisplayOrder } from "@/hooks/useAppDisplayOrder";
 import { useUsageEventBridge } from "@/hooks/useUsageEventBridge";
 import { useUsageAutoRefresh } from "@/hooks/useUsageAutoRefresh";
 import { usageApi } from "@/lib/api/usage";
-import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
+import {
+  getUsageRangePresetLabel,
+  resolveUsageRange,
+  USAGE_TIME_ZONE,
+} from "@/lib/usageRange";
 import { cn } from "@/lib/utils";
 import { UsageHero } from "./UsageHero";
 import { DeviceSync } from "./DeviceSync";
@@ -480,12 +484,14 @@ export function UsageDashboard({
     }
     const startStr = new Date(resolvedRange.startDate * 1000).toLocaleString(
       locale,
+      { timeZone: USAGE_TIME_ZONE },
     );
     if (range.liveEndTime) {
       return `${startStr} → ${t("usage.liveEndTimeNow", "现在")}`;
     }
     const endStr = new Date(resolvedRange.endDate * 1000).toLocaleString(
       locale,
+      { timeZone: USAGE_TIME_ZONE },
     );
     return `${startStr} - ${endStr}`;
   }, [locale, range, resolvedRange.endDate, resolvedRange.startDate, t]);
@@ -1073,7 +1079,9 @@ export function UsageDashboard({
                 (d) =>
                   labels[d.id] +
                   " · " +
-                  new Date(d.at * 1000).toLocaleString(locale),
+                  new Date(d.at * 1000).toLocaleString(locale, {
+                    timeZone: USAGE_TIME_ZONE,
+                  }),
               )
               .join("　")}
             {!file.devices.some((d) => d.id === "windows2") &&

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
-import { resolveUsageRange } from "@/lib/usageRange";
+import { resolveUsageRange, usageDayStart } from "@/lib/usageRange";
 import type {
   DailyStats,
   ModelStats,
@@ -171,7 +171,7 @@ export function combine(
   const hourly = endDate - startDate <= 86400;
   const step = hourly ? 3600 : 86400;
   const floor = (sec: number) =>
-    Math.floor((sec + 28800) / step) * step - 28800;
+    hourly ? Math.floor(sec / step) * step : usageDayStart(sec);
   const groups = new Map<string, Row[]>(),
     apps = new Map<string, Row[]>(),
     slots = new Map<number, Row[]>();

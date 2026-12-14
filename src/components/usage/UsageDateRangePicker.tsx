@@ -17,7 +17,12 @@ import {
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { useUsageFirstDate } from "@/lib/query/usage";
-import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
+import {
+  getUsageRangePresetLabel,
+  resolveUsageRange,
+  usageClock,
+  USAGE_OFFSET_SECONDS,
+} from "@/lib/usageRange";
 import { getLocaleFromLanguage } from "./format";
 import type { UsageRangePreset, UsageRangeSelection } from "@/types/usage";
 
@@ -33,38 +38,57 @@ interface UsageDateRangePickerProps {
 
 /* ── helpers ── */
 
+// 日历内以 UTC 字段表示北京时间，只有 fromTs 和 toTs 转换实际时间戳。
+function calendarDate(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+): Date {
+  return new Date(Date.UTC(year, month, day, hour, minute, second));
+}
+
 function startOfDay(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  return calendarDate(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
 }
 
 function endOfDay(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59);
+  return calendarDate(
+    d.getUTCFullYear(),
+    d.getUTCMonth(),
+    d.getUTCDate(),
+    23,
+    59,
+    59,
+  );
 }
 
 function isSameDay(a: Date, b: Date): boolean {
   return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
+    a.getUTCFullYear() === b.getUTCFullYear() &&
+    a.getUTCMonth() === b.getUTCMonth() &&
+    a.getUTCDate() === b.getUTCDate()
   );
 }
 
 function toTs(d: Date): number {
-  return Math.floor(d.getTime() / 1000);
+  return Math.floor(d.getTime() / 1000) - USAGE_OFFSET_SECONDS;
 }
 
 function fromTs(ts: number): Date {
-  return new Date(ts * 1000);
+  return usageClock(ts * 1000);
 }
 
 function fmtDate(ts: number): string {
   const d = fromTs(ts);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
 }
 
 function fmtTime(ts: number): string {
   const d = fromTs(ts);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
 }
 
 /** 开始取当天 00:00:00，结束取当天 23:59:59：选日期就是选整天 */
@@ -86,8 +110,8 @@ function parseDateInput(value: string, field: DraftField): number | null {
   const m = Number(match[2]);
   const d = Number(match[3]);
   if (y < 1000) return null;
-  const date = new Date(y, m - 1, d);
-  if (date.getMonth() !== m - 1 || date.getDate() !== d) return null;
+  const date = calendarDate(y, m - 1, d);
+  if (date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return null;
   return getDayBoundaryTs(date, field);
 }
 
@@ -96,47 +120,45 @@ function parseTimeInput(ts: number, value: string): number {
   if (!Number.isFinite(h) || !Number.isFinite(min)) return ts;
   const base = fromTs(ts);
   return toTs(
-    new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, min),
+    calendarDate(
+      base.getUTCFullYear(),
+      base.getUTCMonth(),
+      base.getUTCDate(),
+      h,
+      min,
+    ),
   );
 }
 
 function setDateKeepTime(ts: number, day: Date): number {
   const base = fromTs(ts);
   return toTs(
-    new Date(
-      day.getFullYear(),
-      day.getMonth(),
-      day.getDate(),
-      base.getHours(),
-      base.getMinutes(),
+    calendarDate(
+      day.getUTCFullYear(),
+      day.getUTCMonth(),
+      day.getUTCDate(),
+      base.getUTCHours(),
+      base.getUTCMinutes(),
     ),
   );
 }
 
-/** 本地日期 `YYYY-MM-DD` 当天 0 点的时间戳；认不出时为 null */
-function parseLocalDayStart(value: string | null | undefined): number | null {
+/** 北京时间日期 `YYYY-MM-DD` 当天 0 点的时间戳；认不出时为 null */
+function parseUsageDayStart(value: string | null | undefined): number | null {
   const match = value ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(value) : null;
   if (!match) return null;
   return toTs(
-    new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])),
-  );
-}
-
-/** 今天最后一分钟：结束时间不能选到未来的日子 */
-function endOfTodayTs(): number {
-  const now = new Date();
-  return toTs(
-    new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59),
+    calendarDate(Number(match[1]), Number(match[2]) - 1, Number(match[3])),
   );
 }
 
 function getCalendarDays(month: Date): Date[] {
-  const first = new Date(month.getFullYear(), month.getMonth(), 1);
+  const first = calendarDate(month.getUTCFullYear(), month.getUTCMonth(), 1);
   const gridStart = new Date(first);
-  gridStart.setDate(first.getDate() - first.getDay());
+  gridStart.setUTCDate(first.getUTCDate() - first.getUTCDay());
   return Array.from({ length: 42 }, (_, i) => {
     const d = new Date(gridStart);
-    d.setDate(gridStart.getDate() + i);
+    d.setUTCDate(gridStart.getUTCDate() + i);
     return d;
   });
 }
@@ -173,13 +195,12 @@ export function UsageDateRangePicker({
   const [hasEditedCustomDraft, setHasEditedCustomDraft] = useState(
     selection.preset === "custom",
   );
-  const [displayMonth, setDisplayMonth] = useState(
-    () =>
-      new Date(
-        fromTs(resolvedRange.startDate).getFullYear(),
-        fromTs(resolvedRange.startDate).getMonth(),
-        1,
-      ),
+  const [displayMonth, setDisplayMonth] = useState(() =>
+    calendarDate(
+      fromTs(resolvedRange.startDate).getUTCFullYear(),
+      fromTs(resolvedRange.startDate).getUTCMonth(),
+      1,
+    ),
   );
   const [error, setError] = useState<string | null>(null);
   // 日期框正在输入时的原始文本：没打完的值不提交，但要原样留在框里，
@@ -197,8 +218,9 @@ export function UsageDateRangePicker({
   });
   const boundsReady =
     firstUsageDateQuery.isSuccess || firstUsageDateQuery.isError;
-  const minTs = parseLocalDayStart(firstUsageDateQuery.data);
-  const maxTs = endOfTodayTs();
+  const minTs = parseUsageDayStart(firstUsageDateQuery.data);
+  const today = usageClock(Date.now());
+  const maxTs = getDayBoundaryTs(today, "end");
   const clampTs = (ts: number) =>
     Math.min(Math.max(ts, minTs ?? Number.NEGATIVE_INFINITY), maxTs);
 
@@ -216,9 +238,9 @@ export function UsageDateRangePicker({
     );
     setHasEditedCustomDraft(selection.preset === "custom");
     setDisplayMonth(
-      new Date(
-        fromTs(r.startDate).getFullYear(),
-        fromTs(r.startDate).getMonth(),
+      calendarDate(
+        fromTs(r.startDate).getUTCFullYear(),
+        fromTs(r.startDate).getUTCMonth(),
         1,
       ),
     );
@@ -244,16 +266,16 @@ export function UsageDateRangePicker({
   const weekdayLabels = useMemo(
     () =>
       Array.from({ length: 7 }, (_, i) =>
-        new Intl.DateTimeFormat(locale, { weekday: "narrow" }).format(
-          new Date(2024, 0, 7 + i),
-        ),
+        new Intl.DateTimeFormat(locale, {
+          timeZone: "UTC",
+          weekday: "narrow",
+        }).format(calendarDate(2024, 0, 7 + i)),
       ),
     [locale],
   );
 
   const startDay = fromTs(draftStart);
   const endDay = fromTs(draftEnd);
-  const today = new Date();
 
   /* Pick a date from the calendar */
   const handleDatePick = (day: Date) => {
@@ -295,10 +317,10 @@ export function UsageDateRangePicker({
 
     // Navigate calendar if the day is outside the displayed month
     if (
-      day.getMonth() !== displayMonth.getMonth() ||
-      day.getFullYear() !== displayMonth.getFullYear()
+      day.getUTCMonth() !== displayMonth.getUTCMonth() ||
+      day.getUTCFullYear() !== displayMonth.getUTCFullYear()
     ) {
-      setDisplayMonth(new Date(day.getFullYear(), day.getMonth(), 1));
+      setDisplayMonth(calendarDate(day.getUTCFullYear(), day.getUTCMonth(), 1));
     }
   };
 
@@ -322,7 +344,9 @@ export function UsageDateRangePicker({
   };
 
   const goToToday = () => {
-    setDisplayMonth(new Date(today.getFullYear(), today.getMonth(), 1));
+    setDisplayMonth(
+      calendarDate(today.getUTCFullYear(), today.getUTCMonth(), 1),
+    );
   };
 
   /* ── Field card (start / end) ── */
@@ -390,7 +414,9 @@ export function UsageDateRangePicker({
                 setDraftEnd(next);
               }
               setHasEditedCustomDraft(true);
-              setDisplayMonth(new Date(d.getFullYear(), d.getMonth(), 1));
+              setDisplayMonth(
+                calendarDate(d.getUTCFullYear(), d.getUTCMonth(), 1),
+              );
               setError(null);
             }}
             onFocus={() => {
@@ -466,6 +492,9 @@ export function UsageDateRangePicker({
               {getUsageRangePresetLabel(preset, t)}
             </Button>
           ))}
+          <span className="ms-auto self-center text-caption text-fg-2">
+            {language.startsWith("zh") ? "北京时间 UTC+8" : "UTC+8"}
+          </span>
         </div>
 
         <div className="usage-range-layout mt-3 flex flex-col gap-3">
@@ -531,9 +560,9 @@ export function UsageDateRangePicker({
                   aria-label={prevMonthLabel}
                   onClick={() =>
                     setDisplayMonth(
-                      new Date(
-                        displayMonth.getFullYear(),
-                        displayMonth.getMonth() - 1,
+                      calendarDate(
+                        displayMonth.getUTCFullYear(),
+                        displayMonth.getUTCMonth() - 1,
                         1,
                       ),
                     )
@@ -552,6 +581,7 @@ export function UsageDateRangePicker({
                   onClick={goToToday}
                 >
                   {displayMonth.toLocaleDateString(locale, {
+                    timeZone: "UTC",
                     year: "numeric",
                     month: "long",
                   })}
@@ -565,9 +595,9 @@ export function UsageDateRangePicker({
                   aria-label={nextMonthLabel}
                   onClick={() =>
                     setDisplayMonth(
-                      new Date(
-                        displayMonth.getFullYear(),
-                        displayMonth.getMonth() + 1,
+                      calendarDate(
+                        displayMonth.getUTCFullYear(),
+                        displayMonth.getUTCMonth() + 1,
                         1,
                       ),
                     )
@@ -591,7 +621,7 @@ export function UsageDateRangePicker({
             <div className="grid grid-cols-7 gap-px">
               {calendarDays.map((day) => {
                 const isCurrentMonth =
-                  day.getMonth() === displayMonth.getMonth();
+                  day.getUTCMonth() === displayMonth.getUTCMonth();
                 const isToday = isSameDay(day, today);
                 const isStart = isSameDay(day, startDay);
                 const isEnd = isSameDay(day, endDay);
@@ -608,7 +638,9 @@ export function UsageDateRangePicker({
                   <button
                     key={day.toISOString()}
                     type="button"
-                    aria-label={day.toLocaleDateString(locale)}
+                    aria-label={day.toLocaleDateString(locale, {
+                      timeZone: "UTC",
+                    })}
                     aria-current={isToday ? "date" : undefined}
                     aria-pressed={isEndpoint}
                     disabled={isOutOfBounds}
@@ -627,7 +659,7 @@ export function UsageDateRangePicker({
                     )}
                     onClick={() => handleDatePick(day)}
                   >
-                    {day.getDate()}
+                    {day.getUTCDate()}
                   </button>
                 );
               })}

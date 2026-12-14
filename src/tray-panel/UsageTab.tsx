@@ -82,8 +82,7 @@ async function loadUsage(range: Range): Promise<UsageData> {
   if (range === "all") {
     const first = await usageApi.getUsageFirstDate();
     if (!first) return { summary: null, trends: [], startDate, endDate };
-    const [y, m, d] = first.split("-").map(Number);
-    startDate = Math.floor(new Date(y, m - 1, d).getTime() / 1000);
+    startDate = Date.parse(first + "T00:00:00+08:00") / 1000;
     // 不到一天时后端会按小时分桶，至少给满一天按天显示
     startDate = Math.min(startDate, endDate - DAY_SECONDS - 1);
   }

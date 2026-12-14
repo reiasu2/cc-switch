@@ -723,16 +723,16 @@ describe("formatLogTime", () => {
     h: number,
     mi: number,
     s: number,
-  ) => Math.floor(new Date(y, m - 1, d, h, mi, s).getTime() / 1000);
+  ) => Date.UTC(y, m - 1, d, h - 8, mi, s) / 1000;
 
-  it("shows only the clock (with seconds) for requests from today in local time", () => {
-    const now = new Date(2026, 9, 2, 18, 0, 0);
+  it("shows only the clock (with seconds) for requests from today in Beijing time", () => {
+    const now = new Date("2026-10-02T18:00:00+08:00");
     expect(formatLogTime(at(2026, 10, 2, 14, 32, 5), now)).toBe("14:32:05");
     expect(formatLogTime(at(2026, 10, 2, 0, 0, 1), now)).toBe("00:00:01");
   });
 
   it("keeps the date for requests from other days", () => {
-    const now = new Date(2026, 9, 2, 0, 30, 0);
+    const now = new Date("2026-10-02T00:30:00+08:00");
     expect(formatLogTime(at(2026, 10, 1, 23, 59, 59), now)).toBe("10-01 23:59");
     // 同月同日但不同年也不算今天
     expect(formatLogTime(at(2025, 10, 2, 9, 5, 0), now)).toBe("10-02 09:05");

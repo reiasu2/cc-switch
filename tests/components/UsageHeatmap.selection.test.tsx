@@ -78,20 +78,20 @@ vi.mock("@/components/usage/UsageTrendChart", async (importOriginal) => {
   };
 });
 
-function localDay(daysAgo: number): Date {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo);
+function beijingDay(daysAgo: number): Date {
+  const now = new Date(Date.now() + 8 * 3600_000);
+  return new Date(
+    Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate() - daysAgo,
+      -8,
+    ),
+  );
 }
 
 function dayButtonKey(date: Date): string {
-  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
-}
-
-function localTimestampString(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}T00:00:00`;
+  return new Date(date.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
 }
 
 function makeStat(
@@ -99,7 +99,7 @@ function makeStat(
   overrides: Partial<UsageTrendStatLike> = {},
 ): UsageTrendStatLike {
   return {
-    date: localTimestampString(date),
+    date: date.toISOString(),
     requestCount: 10,
     totalInputTokens: 1_000,
     totalOutputTokens: 500,
@@ -120,34 +120,38 @@ function getDayCell(date: Date): HTMLElement {
 }
 
 describe("UsageHeatmap selection & range helpers", () => {
-  it("normalizes arbitrary endpoint order to [start, end] at local midnight", () => {
-    const earlier = new Date(2026, 9, 10, 15, 30);
-    const later = new Date(2026, 9, 14, 9, 15);
+  it("normalizes arbitrary endpoint order to [start, end] at Beijing midnight", () => {
+    const earlier = new Date("2026-10-10T15:30:00+08:00");
+    const later = new Date("2026-10-14T09:15:00+08:00");
     const normalized = normalizeHeatmapRange(later, earlier);
-    expect(normalized.start).toEqual(new Date(2026, 9, 10, 0, 0, 0, 0));
-    expect(normalized.end).toEqual(new Date(2026, 9, 14, 0, 0, 0, 0));
+    expect(normalized.start).toEqual(new Date("2026-10-10T00:00:00+08:00"));
+    expect(normalized.end).toEqual(new Date("2026-10-14T00:00:00+08:00"));
   });
 
-  it("builds local 00:00:00–23:59:59 custom range with liveEndTime false", () => {
-    const start = new Date(2026, 10, 20);
-    const end = new Date(2026, 10, 22);
+  it("builds Beijing 00:00:00–23:59:59 custom range with liveEndTime false", () => {
+    const start = new Date("2026-11-20T00:00:00+08:00");
+    const end = new Date("2026-11-22T00:00:00+08:00");
     const selection = buildHeatmapUsageSelection({ start, end });
     expect(selection).toEqual({
       preset: "custom",
       customStartDate: Math.floor(
-        new Date(2026, 10, 20, 0, 0, 0).getTime() / 1000,
+        new Date("2026-11-20T00:00:00+08:00").getTime() / 1000,
       ),
       customEndDate: Math.floor(
-        new Date(2026, 10, 22, 23, 59, 59).getTime() / 1000,
+        new Date("2026-11-22T23:59:59+08:00").getTime() / 1000,
       ),
       liveEndTime: false,
     });
   });
 
   it("flags single-day selections at or beyond retention days as archived, but allows multi-day", () => {
-    const today = new Date(2026, 10, 26);
-    const recent = new Date(2026, 10, 26 - (HEATMAP_RAW_RETENTION_DAYS - 1));
-    const archived = new Date(2026, 10, 26 - HEATMAP_RAW_RETENTION_DAYS);
+    const today = new Date("2026-11-26T00:00:00+08:00");
+    const recent = new Date(
+      Date.UTC(2026, 10, 26 - (HEATMAP_RAW_RETENTION_DAYS - 1), -8),
+    );
+    const archived = new Date(
+      Date.UTC(2026, 10, 26 - HEATMAP_RAW_RETENTION_DAYS, -8),
+    );
 
     expect(isSingleDayArchived({ start: recent, end: recent }, today)).toBe(
       false,
@@ -161,9 +165,9 @@ describe("UsageHeatmap selection & range helpers", () => {
   });
 
   it("summarizes weighted cache hit rate and totals across days", () => {
-    const d1 = new Date(2026, 10, 20);
-    const d3 = new Date(2026, 10, 22);
-    const today = new Date(2026, 10, 26);
+    const d1 = new Date("2026-11-20T00:00:00+08:00");
+    const d3 = new Date("2026-11-22T00:00:00+08:00");
+    const today = new Date("2026-11-26T00:00:00+08:00");
 
     const byDay = new Map<string, UsageTrendStatLike>([
       [
@@ -203,9 +207,9 @@ describe("UsageHeatmap selection & range helpers", () => {
   });
 
   it("resolves plain clicks, Shift+click ranges, re-adjustment around anchor, and collapsing back to a single day", () => {
-    const d1 = new Date(2026, 10, 20);
-    const d2 = new Date(2026, 10, 22);
-    const d3 = new Date(2026, 10, 25);
+    const d1 = new Date("2026-11-20T00:00:00+08:00");
+    const d2 = new Date("2026-11-22T00:00:00+08:00");
+    const d3 = new Date("2026-11-25T00:00:00+08:00");
 
     // 1. Plain click from empty opens single day and sets anchor
     const s1 = resolveHeatmapDayClick(
@@ -270,10 +274,10 @@ describe("UsageHeatmap selection & range helpers", () => {
 });
 
 describe("UsageHeatmap inline drawer & Shift+click range selection", () => {
-  const recentA = localDay(5);
-  const recentMid = localDay(4);
-  const recentB = localDay(3);
-  const archivedDay = localDay(40);
+  const recentA = beijingDay(5);
+  const recentMid = beijingDay(4);
+  const recentB = beijingDay(3);
+  const archivedDay = beijingDay(40);
 
   beforeEach(() => {
     hoisted.lastTrendProps = null;

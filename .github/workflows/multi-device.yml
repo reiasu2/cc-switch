@@ -75,10 +75,10 @@ jobs:
             git push origin HEAD:refs/heads/multi-device
           fi
           test "$(jq -r .version src-tauri/tauri.conf.json)" = "$version"
-          # Multi has three patch releases after the initial upstream-based build.
+          # Multi has four patch releases after the initial upstream-based build.
           # Keep the upstream version in source control for future merges.
           echo "upstream=$version" >> "$GITHUB_OUTPUT"
-          version="${version%.*}.$(( ${version##*.} + 3 ))"
+          version="${version%.*}.$(( ${version##*.} + 4 ))"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           source=$(git rev-parse HEAD)
@@ -152,7 +152,7 @@ jobs:
           NODE
           pnpm install --frozen-lockfile
           pnpm typecheck
-          pnpm test:unit tests/components/DeviceUsage.test.ts tests/components/UsageDashboard.smoke.test.tsx
+          TZ=Asia/Tokyo pnpm test:unit tests/lib/usageRange.test.ts tests/components/DeviceUsage.test.ts tests/components/UsageDashboard.smoke.test.tsx tests/components/UsageTrendChart.test.ts tests/components/UsageDateRangePicker.test.tsx
       - name: Cache Rust dependencies by target
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -182,7 +182,7 @@ jobs:
         run: |
           pnpm build:renderer
           if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib commands::device_sync::
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- commands::device_sync:: database::dao::usage_rollup:: services::usage_stats::tests::test_get_daily_trends services::usage_stats::tests::test_get_first_usage_date services::usage_stats::tests::test_get_usage_summary_excludes_partial_rollup
       - name: Build Apple Silicon app
         if: matrix.arch == 'aarch64-apple-darwin'
         run: |
@@ -291,4 +291,4 @@ jobs:
           fi
           test "$actual" = "$SOURCE"
           shasum -a 256 -c SHA256SUMS.txt
-          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${UPSTREAM}。支持导出及导入个人恢复码。更换同系统设备前，请先导出恢复码并停止旧机同步。恢复码不含 GitHub 令牌和聊天原文。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"
+          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${UPSTREAM}。本机与跨设备用量统一按北京时间（UTC+8）统计，修正不同时区导致的跨日多算或漏算。建议所有设备更新，无需重新配对。支持导出及导入个人恢复码。更换同系统设备前，请先导出恢复码并停止旧机同步。恢复码不含 GitHub 令牌和聊天原文。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"

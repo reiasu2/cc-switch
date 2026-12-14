@@ -1,11 +1,11 @@
 use super::*;
 
-fn local_ts(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
-    match Local.with_ymd_and_hms(year, month, day, hour, minute, second) {
-        chrono::LocalResult::Single(dt) => dt.timestamp(),
-        chrono::LocalResult::Ambiguous(earliest, _) => earliest.timestamp(),
-        chrono::LocalResult::None => panic!("valid local datetime"),
-    }
+fn beijing_ts(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
+    BEIJING
+        .with_ymd_and_hms(year, month, day, hour, minute, second)
+        .single()
+        .unwrap()
+        .timestamp()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1015,7 +1015,7 @@ fn test_effective_filter_dedups_claude_session_against_desktop_proxy() -> Result
 #[test]
 fn test_claude_desktop_folds_into_claude_for_display() -> Result<(), AppError> {
     let db = Database::memory()?;
-    let ts = local_ts(2026, 6, 10, 12, 0, 0);
+    let ts = beijing_ts(2026, 6, 10, 12, 0, 0);
 
     {
         let conn = lock_conn!(db.conn);
@@ -1919,7 +1919,7 @@ fn test_get_first_usage_date_spans_rollups_and_logs() -> Result<(), AppError> {
             "p2",
             "gpt-5.5",
             "proxy",
-            local_ts(2025, 1, 2, 10, 0, 0),
+            beijing_ts(2025, 1, 2, 10, 0, 0),
             10,
             5,
             0,
@@ -1934,7 +1934,7 @@ fn test_get_first_usage_date_spans_rollups_and_logs() -> Result<(), AppError> {
             "p3",
             "claude-3",
             "proxy",
-            local_ts(2023, 12, 31, 23, 30, 0),
+            beijing_ts(2023, 12, 31, 23, 30, 0),
             10,
             5,
             0,
@@ -1971,8 +1971,8 @@ fn test_get_first_usage_date_spans_rollups_and_logs() -> Result<(), AppError> {
 #[test]
 fn test_get_usage_summary_excludes_partial_rollup_boundary_days() -> Result<(), AppError> {
     let db = Database::memory()?;
-    let start = local_ts(2024, 1, 1, 12, 0, 0);
-    let end = local_ts(2024, 1, 3, 12, 0, 0);
+    let start = beijing_ts(2024, 1, 1, 12, 0, 0);
+    let end = beijing_ts(2024, 1, 3, 12, 0, 0);
 
     {
         let conn = lock_conn!(db.conn);
@@ -2052,7 +2052,7 @@ fn test_get_usage_summary_excludes_partial_rollup_boundary_days() -> Result<(), 
 #[test]
 fn test_get_request_detail_reads_proxy_and_session_rows() -> Result<(), AppError> {
     let db = Database::memory()?;
-    let ts = local_ts(2026, 6, 10, 12, 0, 0);
+    let ts = beijing_ts(2026, 6, 10, 12, 0, 0);
 
     {
         let conn = lock_conn!(db.conn);
@@ -2114,7 +2114,7 @@ fn test_get_request_detail_reads_proxy_and_session_rows() -> Result<(), AppError
 #[test]
 fn test_provider_and_model_filters_cover_detail_and_rollup() -> Result<(), AppError> {
     let db = Database::memory()?;
-    let detail_ts = local_ts(2026, 6, 10, 12, 0, 0);
+    let detail_ts = beijing_ts(2026, 6, 10, 12, 0, 0);
 
     {
         let conn = lock_conn!(db.conn);
@@ -2243,16 +2243,16 @@ fn test_provider_and_model_filters_cover_detail_and_rollup() -> Result<(), AppEr
     assert_eq!(by_app[0].summary.total_requests, 7);
 
     // ⑧ 趋势（>24h 走天分桶 + rollup 分支）。
-    let t_start = local_ts(2026, 6, 8, 0, 0, 0);
-    let t_end = local_ts(2026, 6, 10, 23, 59, 0);
+    let t_start = beijing_ts(2026, 6, 8, 0, 0, 0);
+    let t_end = beijing_ts(2026, 6, 10, 23, 59, 0);
     let trends = db.get_daily_trends(Some(t_start), Some(t_end), None, Some("Packy"), None)?;
     let total_req: u64 = trends.iter().map(|d| d.request_count).sum();
     assert_eq!(total_req, 7, "明细 2 + rollup 5");
 
     // ⑨ 趋势 ≤24h 走小时分桶分支（?1/?2/?3 编号参数与追加过滤混用的路径），
     //    同时验证 Provider + 模型组合过滤。
-    let h_start = local_ts(2026, 6, 10, 0, 0, 0);
-    let h_end = local_ts(2026, 6, 10, 20, 0, 0);
+    let h_start = beijing_ts(2026, 6, 10, 0, 0, 0);
+    let h_end = beijing_ts(2026, 6, 10, 20, 0, 0);
     let hourly = db.get_daily_trends(
         Some(h_start),
         Some(h_end),
@@ -2283,8 +2283,8 @@ fn test_provider_and_model_filters_cover_detail_and_rollup() -> Result<(), AppEr
 fn test_get_usage_summary_includes_end_day_rollup_for_minute_precision_end_time(
 ) -> Result<(), AppError> {
     let db = Database::memory()?;
-    let start = local_ts(2024, 1, 1, 0, 0, 0);
-    let end = local_ts(2024, 1, 2, 23, 59, 0);
+    let start = beijing_ts(2024, 1, 1, 0, 0, 0);
+    let end = beijing_ts(2024, 1, 2, 23, 59, 0);
 
     {
         let conn = lock_conn!(db.conn);
@@ -3424,8 +3424,8 @@ fn test_get_provider_stats_labels_opencode_session_provider() -> Result<(), AppE
 #[test]
 fn test_get_provider_stats_excludes_partial_rollup_boundary_days() -> Result<(), AppError> {
     let db = Database::memory()?;
-    let start = local_ts(2024, 2, 1, 12, 0, 0);
-    let end = local_ts(2024, 2, 3, 12, 0, 0);
+    let start = beijing_ts(2024, 2, 1, 12, 0, 0);
+    let end = beijing_ts(2024, 2, 3, 12, 0, 0);
 
     {
         let conn = lock_conn!(db.conn);
@@ -3510,7 +3510,7 @@ fn test_get_provider_stats_excludes_partial_rollup_boundary_days() -> Result<(),
 fn hourly_trends_keep_last_hour_usage_when_a_request_lands_at_the_inclusive_end(
 ) -> Result<(), AppError> {
     let db = Database::memory()?;
-    let start = local_ts(2026, 6, 15, 10, 0, 0);
+    let start = beijing_ts(2026, 6, 15, 10, 0, 0);
     let end = start + 7200;
     {
         let conn = lock_conn!(db.conn);
@@ -3556,6 +3556,16 @@ fn hourly_trends_keep_last_hour_usage_when_a_request_lands_at_the_inclusive_end(
 }
 
 #[test]
+fn test_get_daily_trends_at_beijing_midnight() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let midnight = 16 * 3600; // 1970-01-01 16:00 UTC
+    let stats = db.get_daily_trends(Some(midnight), Some(midnight), None, None, None)?;
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats[0].date, "1970-01-02T00:00:00+08:00");
+    Ok(())
+}
+
+#[test]
 fn test_get_daily_trends_respects_shorter_than_24_hours() -> Result<(), AppError> {
     let db = Database::memory()?;
 
@@ -3590,10 +3600,10 @@ fn test_get_daily_trends_respects_shorter_than_24_hours() -> Result<(), AppError
 }
 
 #[test]
-fn test_get_daily_trends_groups_ranges_longer_than_24_hours_by_local_day() -> Result<(), AppError> {
+fn test_get_daily_trends_groups_ranges_longer_than_24_hours_by_beijing_day() -> Result<(), AppError> {
     let db = Database::memory()?;
-    let start = local_ts(2024, 3, 1, 12, 0, 0);
-    let end = local_ts(2024, 3, 3, 12, 0, 0);
+    let start = beijing_ts(2024, 3, 1, 12, 0, 0);
+    let end = beijing_ts(2024, 3, 3, 12, 0, 0);
 
     {
         let conn = lock_conn!(db.conn);
@@ -3613,7 +3623,7 @@ fn test_get_daily_trends_groups_ranges_longer_than_24_hours_by_local_day() -> Re
                 "0.01",
                 100,
                 200,
-                local_ts(2024, 3, 1, 13, 0, 0)
+                beijing_ts(2024, 3, 1, 13, 0, 0)
             ],
         )?;
         conn.execute(
@@ -3632,7 +3642,7 @@ fn test_get_daily_trends_groups_ranges_longer_than_24_hours_by_local_day() -> Re
                 "0.02",
                 110,
                 200,
-                local_ts(2024, 3, 3, 10, 0, 0)
+                beijing_ts(2024, 3, 3, 0, 0, 0)
             ],
         )?;
         conn.execute(
@@ -3664,6 +3674,7 @@ fn test_get_daily_trends_groups_ranges_longer_than_24_hours_by_local_day() -> Re
     assert_eq!(stats[0].total_tokens, 150);
     assert_eq!(stats[1].request_count, 4);
     assert_eq!(stats[1].total_tokens, 600);
+    assert_eq!(stats[2].date, "2024-03-03T00:00:00+08:00");
     assert_eq!(stats[2].request_count, 1);
     assert_eq!(stats[2].total_tokens, 275);
 
@@ -3757,8 +3768,8 @@ fn test_provider_and_model_stats_tokens_sum_to_summary_real_total() -> Result<()
 #[test]
 fn test_get_model_stats_excludes_partial_rollup_boundary_days() -> Result<(), AppError> {
     let db = Database::memory()?;
-    let start = local_ts(2024, 4, 1, 12, 0, 0);
-    let end = local_ts(2024, 4, 3, 12, 0, 0);
+    let start = beijing_ts(2024, 4, 1, 12, 0, 0);
+    let end = beijing_ts(2024, 4, 3, 12, 0, 0);
 
     {
         let conn = lock_conn!(db.conn);
@@ -5149,7 +5160,7 @@ fn test_flash_and_hydrogen_tiered_pricing_backfill_and_grouping() -> Result<(), 
 #[test]
 fn test_merged_reasoning_models_keep_totals_filters_and_pooled_medians() -> Result<(), AppError> {
     let db = Database::memory()?;
-    let ts = local_ts(2026, 6, 10, 12, 0, 0);
+    let ts = beijing_ts(2026, 6, 10, 12, 0, 0);
     {
         let conn = lock_conn!(db.conn);
         // 样本分布在三个档位：base=[10]、high=[20, 30]、medium=[1000, 2000, 3000]。
@@ -5252,7 +5263,7 @@ fn test_merged_reasoning_models_keep_totals_filters_and_pooled_medians() -> Resu
         Some("2026-06-08")
     );
     let trends = db.get_daily_trends(
-        Some(local_ts(2026, 6, 8, 0, 0, 0)),
+        Some(beijing_ts(2026, 6, 8, 0, 0, 0)),
         Some(ts + 1),
         Some("agy"),
         None,

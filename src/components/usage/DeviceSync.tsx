@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { settingsApi } from "@/lib/api/settings";
 import { toast } from "@/lib/toast";
+import { USAGE_TIME_ZONE } from "@/lib/usageRange";
 import { cn } from "@/lib/utils";
 
 type Status = {
@@ -411,7 +412,10 @@ export function DeviceSync({
                   <span>
                     {status.mode === "upload" ? "仅上传用量" : "汇总设备"} ·{" "}
                     {status.lastAt
-                      ? new Date(status.lastAt * 1000).toLocaleString()
+                      ? new Date(status.lastAt * 1000).toLocaleString(
+                          undefined,
+                          { timeZone: USAGE_TIME_ZONE },
+                        )
                       : "已设置"}
                   </span>
                   <Button

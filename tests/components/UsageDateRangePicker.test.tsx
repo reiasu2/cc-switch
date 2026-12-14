@@ -67,9 +67,20 @@ describe("UsageDateRangePicker bounds", () => {
     fireEvent.click(confirm);
 
     expect(onApply).toHaveBeenCalledTimes(1);
-    const now = new Date();
+    const now = new Date(Date.now() + 8 * 3600_000);
     expect(onApply.mock.calls[0][0].customEndDate).toBe(
-      toTs(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59)),
+      toTs(
+        new Date(
+          Date.UTC(
+            now.getUTCFullYear(),
+            now.getUTCMonth(),
+            now.getUTCDate(),
+            15,
+            59,
+            59,
+          ),
+        ),
+      ),
     );
   });
 
@@ -85,7 +96,9 @@ describe("UsageDateRangePicker bounds", () => {
     expect(onApply).toHaveBeenCalledTimes(1);
     const applied = onApply.mock.calls[0][0];
     expect(applied.preset).toBe("custom");
-    expect(applied.customStartDate).toBe(toTs(new Date(2025, 5, 1)));
+    expect(applied.customStartDate).toBe(
+      toTs(new Date("2025-06-01T00:00:00+08:00")),
+    );
   });
 
   // #9699：逐位键入年份时浏览器先给出 0002、0020、0202 这样没打完的值，
@@ -105,11 +118,13 @@ describe("UsageDateRangePicker bounds", () => {
     }
     fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
 
-    const applied = new Date(onApply.mock.calls[0][0].customStartDate * 1000);
+    const applied = new Date(
+      onApply.mock.calls[0][0].customStartDate * 1000 + 8 * 3600_000,
+    );
     expect([
-      applied.getFullYear(),
-      applied.getMonth(),
-      applied.getDate(),
+      applied.getUTCFullYear(),
+      applied.getUTCMonth(),
+      applied.getUTCDate(),
     ]).toEqual([2025, 10, 18]);
   });
 
@@ -125,8 +140,10 @@ describe("UsageDateRangePicker bounds", () => {
     expect(startInput.value).toBe(original);
 
     fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
-    const applied = new Date(onApply.mock.calls[0][0].customStartDate * 1000);
-    expect(applied.getFullYear()).toBe(Number(original.slice(0, 4)));
+    const applied = new Date(
+      onApply.mock.calls[0][0].customStartDate * 1000 + 8 * 3600_000,
+    );
+    expect(applied.getUTCFullYear()).toBe(Number(original.slice(0, 4)));
   });
 
   it("clamps an end date typed after today", () => {
@@ -136,24 +153,35 @@ describe("UsageDateRangePicker bounds", () => {
     fireEvent.change(endInput, { target: { value: "9999-12-31" } });
     fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
 
-    const now = new Date();
+    const now = new Date(Date.now() + 8 * 3600_000);
     const endOfToday = toTs(
-      new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59),
+      new Date(
+        Date.UTC(
+          now.getUTCFullYear(),
+          now.getUTCMonth(),
+          now.getUTCDate(),
+          15,
+          59,
+          59,
+        ),
+      ),
     );
     expect(onApply.mock.calls[0][0].customEndDate).toBe(endOfToday);
   });
 
   it("disables calendar days after today", () => {
-    const now = new Date();
+    const now = new Date(Date.now() + 8 * 3600_000);
     const todayStart = toTs(
-      new Date(now.getFullYear(), now.getMonth(), now.getDate()),
+      new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), -8),
+      ),
     );
     render(
       <UsageDateRangePicker
         selection={{
           preset: "custom",
           customStartDate: todayStart,
-          customEndDate: toTs(now),
+          customEndDate: toTs(new Date()),
         }}
         onApply={vi.fn()}
         triggerLabel="custom"
@@ -187,7 +215,7 @@ describe("UsageDateRangePicker full-day selection", () => {
       data: "2025-06-01",
     };
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 5, 22, 11, 23, 45));
+    vi.setSystemTime(new Date("2026-06-22T11:23:45+08:00"));
   });
 
   afterEach(() => {
@@ -218,25 +246,25 @@ describe("UsageDateRangePicker full-day selection", () => {
     fireEvent.click(button!);
   }
 
-  it("uses the full local day when a single calendar date is selected", () => {
+  it("uses the full Beijing day when a single calendar date is selected", () => {
     const onApply = renderOpen({ preset: "1d" });
     clickJuneDay(1);
     fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
 
     expect(onApply).toHaveBeenCalledWith({
       preset: "custom",
-      customStartDate: toTs(new Date(2026, 5, 1, 0, 0, 0)),
-      customEndDate: toTs(new Date(2026, 5, 1, 23, 59, 59)),
+      customStartDate: toTs(new Date("2026-06-01T00:00:00+08:00")),
+      customEndDate: toTs(new Date("2026-06-01T23:59:59+08:00")),
       liveEndTime: false,
     });
   });
 
-  it("defaults an edited end date to the end of that local day", () => {
-    const start = toTs(new Date(2026, 5, 1, 0, 0, 0));
+  it("defaults an edited end date to the end of that Beijing day", () => {
+    const start = toTs(new Date("2026-06-01T00:00:00+08:00"));
     const onApply = renderOpen({
       preset: "custom",
       customStartDate: start,
-      customEndDate: toTs(new Date(2026, 5, 1, 23, 59, 59)),
+      customEndDate: toTs(new Date("2026-06-01T23:59:59+08:00")),
     });
     const [, endInput] =
       document.querySelectorAll<HTMLInputElement>('input[type="date"]');
@@ -246,7 +274,7 @@ describe("UsageDateRangePicker full-day selection", () => {
     expect(onApply).toHaveBeenCalledWith({
       preset: "custom",
       customStartDate: start,
-      customEndDate: toTs(new Date(2026, 5, 3, 23, 59, 59)),
+      customEndDate: toTs(new Date("2026-06-03T23:59:59+08:00")),
       liveEndTime: false,
     });
   });
@@ -263,8 +291,8 @@ describe("UsageDateRangePicker full-day selection", () => {
 
     expect(onApply).toHaveBeenCalledWith({
       preset: "custom",
-      customStartDate: toTs(new Date(2026, 5, 2, 0, 0, 0)),
-      customEndDate: toTs(new Date(2026, 5, 3, 23, 59, 59)),
+      customStartDate: toTs(new Date("2026-06-02T00:00:00+08:00")),
+      customEndDate: toTs(new Date("2026-06-03T23:59:59+08:00")),
       liveEndTime: false,
     });
   });
@@ -272,8 +300,8 @@ describe("UsageDateRangePicker full-day selection", () => {
   it("treats an end date picked before the start as a new single day", () => {
     const onApply = renderOpen({
       preset: "custom",
-      customStartDate: toTs(new Date(2026, 5, 10, 0, 0, 0)),
-      customEndDate: toTs(new Date(2026, 5, 12, 23, 59, 59)),
+      customStartDate: toTs(new Date("2026-06-10T00:00:00+08:00")),
+      customEndDate: toTs(new Date("2026-06-12T23:59:59+08:00")),
     });
     const [, endInput] =
       document.querySelectorAll<HTMLInputElement>('input[type="date"]');
@@ -283,8 +311,8 @@ describe("UsageDateRangePicker full-day selection", () => {
 
     expect(onApply).toHaveBeenCalledWith({
       preset: "custom",
-      customStartDate: toTs(new Date(2026, 5, 5, 0, 0, 0)),
-      customEndDate: toTs(new Date(2026, 5, 5, 23, 59, 59)),
+      customStartDate: toTs(new Date("2026-06-05T00:00:00+08:00")),
+      customEndDate: toTs(new Date("2026-06-05T23:59:59+08:00")),
       liveEndTime: false,
     });
   });

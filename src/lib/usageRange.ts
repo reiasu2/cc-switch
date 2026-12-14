@@ -7,25 +7,20 @@ export interface ResolvedUsageRange {
   endDate: number;
 }
 
-function getStartOfLocalDayDate(nowMs: number): Date {
-  const date = new Date(nowMs);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+export const USAGE_TIME_ZONE = "Asia/Shanghai";
+export const USAGE_OFFSET_SECONDS = 8 * 60 * 60;
+
+// 同步快照固定使用北京时间，所有设备按相同的自然日筛选。
+export function usageDayStart(seconds: number): number {
+  return (
+    Math.floor((seconds + USAGE_OFFSET_SECONDS) / DAY_SECONDS) * DAY_SECONDS -
+    USAGE_OFFSET_SECONDS
+  );
 }
 
-function getPresetLookbackStart(
-  preset: Exclude<UsageRangePreset, "today" | "1d" | "all" | "custom">,
-  nowMs: number,
-): number {
-  const dayCount = preset === "7d" ? 7 : preset === "14d" ? 14 : 30;
-  // 按本地日历往前数天：直接减 N×24h 跨夏令时切换会落到相邻日期。
-  // 用年月日重新构造，目标日的午夜也按当天日首算（午夜被夏令时跳过的时区不带上今天的时分）
-  const now = new Date(nowMs);
-  const start = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() - (dayCount - 1),
-  );
-  return Math.floor(start.getTime() / 1000);
+// 仅用于日历运算。偏移后的年月日和时分秒通过 UTC 方法读写。
+export function usageClock(ms: number): Date {
+  return new Date(ms + USAGE_OFFSET_SECONDS * 1000);
 }
 
 export function resolveUsageRange(
@@ -37,7 +32,7 @@ export function resolveUsageRange(
   switch (selection.preset) {
     case "today":
       return {
-        startDate: Math.floor(getStartOfLocalDayDate(nowMs).getTime() / 1000),
+        startDate: usageDayStart(endDate),
         endDate,
       };
     case "1d":
@@ -47,11 +42,14 @@ export function resolveUsageRange(
       };
     case "7d":
     case "14d":
-    case "30d":
+    case "30d": {
+      const days =
+        selection.preset === "7d" ? 7 : selection.preset === "14d" ? 14 : 30;
       return {
-        startDate: getPresetLookbackStart(selection.preset, nowMs),
+        startDate: usageDayStart(endDate) - (days - 1) * DAY_SECONDS,
         endDate,
       };
+    }
     // 全部：从最早的记录算起，汇总和明细表按全量统计
     case "all":
       return { startDate: 0, endDate };

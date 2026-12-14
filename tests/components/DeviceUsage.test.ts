@@ -38,6 +38,32 @@ const snapshot = {
 const file = usageFile.parse(snapshot);
 
 describe("read-only device aggregation", () => {
+  it("excludes the previous Beijing hour at midnight on every device", () => {
+    const sample = usageFile.parse({
+      ...snapshot,
+      devices: [
+        a,
+        {
+          ...b,
+          rows: [
+            { ...row, d: "2026-03-11", h: "23", n: 12 },
+            { ...row, h: "00" },
+          ],
+        },
+      ],
+    });
+    const total = combine(
+      sample,
+      "windows2",
+      { preset: "today" },
+      "codex",
+      "",
+      Date.parse("2026-03-11T16:00:00Z"),
+    );
+    expect(total.byApp[0].summary.totalRequests).toBe(row.n);
+    expect(total.trend).toHaveLength(1);
+    expect(total.trend[0].date).toBe("2026-03-11T16:00:00.000Z");
+  });
   it("keeps cache denominators, speeds, medians and columns consistent", () => {
     const total = combine(file, "all", { preset: "today" }, "all", "", now);
     expect(total.byModel[0]).toMatchObject({
