@@ -250,6 +250,37 @@ impl Screen {
 mod tests {
     use super::*;
     #[test]
+    fn query_emits_hourly_metrics_and_no_request_identifiers() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("
+        CREATE TABLE proxy_request_logs(created_at, app_type, pricing_model, model, input_tokens,
+          output_tokens, cache_read_tokens, cache_creation_tokens, input_token_semantics,
+          status_code,total_cost_usd,data_source, latency_ms, first_token_ms, request_model,request_id);
+        CREATE TABLE usage_daily_rollups(date, app_type,pricing_model,model,input_tokens,output_tokens,
+          cache_read_tokens,cache_creation_tokens,input_token_semantics,request_count,success_count,total_cost_usd);
+        INSERT INTO proxy_request_logs VALUES
+         (1735722000,'codex','model-a','alias',100,200,85,0,1,200,1.5,'proxy',2500,500,'alias','private-id'),
+         (1735722000,'codex','model-a','alias',100,200,85,0,1,200,1.5,'codex_session',2500,500,'alias','duplicate');
+        INSERT INTO usage_daily_rollups VALUES ('2024-12-31','claude','','model-b',100,30,0,0,0,2,2,1.0);")?;
+        let mut stmt = db.prepare(include_str!("usage.sql"))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(rows.len(), 2);
+        let hourly: Row = serde_json::from_str(&rows[1])?;
+        assert_eq!(
+            (hourly.n, hourly.i, hourly.so, hourly.sg),
+            (1, 15, 200, 2000)
+        );
+        assert_eq!(hourly.h, "17");
+        assert_eq!(hourly.ft, vec![[500, 1]]);
+        assert!(!rows[1].contains("private-id"));
+        let daily: Row = serde_json::from_str(&rows[0])?;
+        assert!(daily.h.is_empty());
+        assert_eq!(daily.n, 2);
+        Ok(())
+    }
+    #[test]
     fn replacing_reports_and_rejecting_logs() -> Result<()> {
         let mut screen = Screen::current();
         let sample = r#"{"at":42,"rows":[{"d":"2026-01-02","h":"10","a":"codex","m":"test","n":1,"ok":1,"i":2,"o":210,"r":4,"w":0,"usd":0.1,"ef":[[850,1]]}]}"#;

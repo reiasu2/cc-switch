@@ -135,7 +135,7 @@ export function DeviceSync({
               </DialogDescription>
             </DialogHeader>
             <form
-              className="flex flex-col gap-4 text-body"
+              className="flex min-h-0 flex-auto flex-col gap-4 overflow-y-auto px-6 pb-5 pt-1 text-body"
               onSubmit={(e) => {
                 e.preventDefault();
                 const form = new FormData(e.currentTarget);
@@ -282,7 +282,7 @@ export function DeviceSync({
                     </>
                   )}
                   <p className="text-caption text-fg-2">
-                    先在个人设备上开启汇总。此模式下暂停本机的 WebDAV 配置同步。共用坚果云账号时，应用密码仍拥有账号本身的访问权限。
+                    先在个人设备上开启汇总。本机的 WebDAV 配置同步会暂停。共用账号时，应用密码仍拥有该账号的访问权限。
                   </p>
                 </>
               )}
