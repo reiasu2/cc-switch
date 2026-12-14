@@ -118,11 +118,7 @@ impl Stream<'_> {
         let previous = match cache.sent.get(&name) {
             Some((hash, sha)) if *hash == fingerprint => return Ok(sha.clone()),
             Some((_, sha)) => Some(sha.clone()),
-            None => self
-                .client
-                .file(self.repo(), &name)
-                .await?
-                .map(|file| file.sha),
+            None => self.client.revision(self.repo(), &name).await?,
         };
         let encrypted = self.encrypt(&name, &plain)?;
         let revision = match self
@@ -216,7 +212,7 @@ impl Stream<'_> {
         memory: bool,
     ) -> Result<bool> {
         let name = self.file("live");
-        let Some(file) = self.client.file(self.repo(), &name).await? else {
+        let Some(revision) = self.client.revision(self.repo(), &name).await? else {
             ensure!(
                 !view.devices.iter().any(|d| d.id == self.device),
                 "{} 暂时不可用，已保留上次数据",
@@ -224,10 +220,11 @@ impl Stream<'_> {
             );
             return Ok(false);
         };
-        if cache.received.get(&name) == Some(&file.sha) {
+        if cache.received.get(&name) == Some(&revision) {
             return Ok(false);
         }
-        let live: Live = serde_json::from_slice(&self.decrypt(&name, &file.data)?)?;
+        let blob = self.client.blob(self.repo(), &revision).await?;
+        let live: Live = serde_json::from_slice(&self.decrypt(&name, &blob)?)?;
         ensure!(
             self.repo() != INBOX || live.memory.is_none(),
             "仅上传设备发来了非用量字段"
@@ -255,7 +252,7 @@ impl Stream<'_> {
             };
             data::save_memory(std::str::from_utf8(&bytes)?)?;
         }
-        cache.received.insert(name, file.sha);
+        cache.received.insert(name, revision);
         Ok(true)
     }
 }

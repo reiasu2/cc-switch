@@ -23,6 +23,7 @@ jobs:
       actions: read
     outputs:
       version: ${{ steps.stable.outputs.version }}
+      upstream: ${{ steps.stable.outputs.upstream }}
       sha: ${{ steps.stable.outputs.sha }}
       build: ${{ steps.stable.outputs.build }}
       source: ${{ steps.stable.outputs.source }}
@@ -73,6 +74,10 @@ jobs:
             git push origin HEAD:refs/heads/multi-device
           fi
           test "$(jq -r .version src-tauri/tauri.conf.json)" = "$version"
+          # Multi has one patch release after the initial upstream-based build.
+          # Keep the upstream version in source control for future merges.
+          echo "upstream=$version" >> "$GITHUB_OUTPUT"
+          version="${version%.*}.$(( ${version##*.} + 1 ))"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           source=$(git rev-parse HEAD)
@@ -89,7 +94,7 @@ jobs:
             done
           fi
           echo "source=$source" >> "$GITHUB_OUTPUT"
-          if gh release view "multi-$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false; then
+          if gh release view "multi-v$version" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false; then
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"
@@ -122,6 +127,15 @@ jobs:
           corepack install
           rustc --version
           if [[ "$RUNNER_OS" == "macOS" ]]; then rustup target add x86_64-apple-darwin aarch64-apple-darwin; fi
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const version = "${{ needs.sync.outputs.version }}";
+          for (const file of ["src-tauri/tauri.conf.json", "package.json"]) {
+            const json = JSON.parse(fs.readFileSync(file, "utf8"));
+            json.version = version;
+            fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
+          }
+          NODE
           pnpm install --frozen-lockfile
           pnpm typecheck
           pnpm test:unit tests/components/DeviceUsage.test.ts tests/components/UsageDashboard.smoke.test.tsx
@@ -230,6 +244,7 @@ jobs:
           VERSION: ${{ needs.sync.outputs.version }}
           SHA: ${{ needs.sync.outputs.sha }}
           SOURCE: ${{ needs.sync.outputs.source }}
+          UPSTREAM: ${{ needs.sync.outputs.upstream }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/multi-device" --jq .commit.sha)" = "$SHA"
@@ -243,4 +258,4 @@ jobs:
           fi
           test "$actual" = "$SOURCE"
           shasum -a 256 -c SHA256SUMS.txt
-          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${VERSION}。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"
+          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${UPSTREAM}。修复 GitHub 文件接口转换二进制内容造成的接收公钥错误。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"

@@ -40,11 +40,6 @@ struct Revision {
     sha: String,
 }
 
-pub(super) struct File {
-    pub sha: String,
-    pub data: Vec<u8>,
-}
-
 fn client() -> Result<&'static Client> {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     if let Some(c) = CLIENT.get() {
@@ -132,24 +127,17 @@ impl Login {
         Ok(())
     }
 
-    pub async fn file(&self, repo: &str, path: &str) -> Result<Option<File>> {
-        let Some(r) = self
+    // GET /contents can transcode short binary files. Only use it for the object ID.
+    pub async fn revision(&self, repo: &str, path: &str) -> Result<Option<String>> {
+        let Some(response) = self
             .get(&format!("repos/{}/{repo}/contents/{path}", self.owner))
             .await?
         else {
             return Ok(None);
         };
-        let object = r.json::<Object>().await?;
-        let data = if object.encoding == "none" {
-            self.blob(repo, &object.sha).await?
-        } else {
-            decode(&object)?
-        };
-        Ok(Some(File {
-            sha: object.sha,
-            data,
-        }))
+        Ok(Some(response.json::<Revision>().await?.sha))
     }
+
     pub async fn blob(&self, repo: &str, sha: &str) -> Result<Vec<u8>> {
         ensure!(
             sha.len() == 40 && sha.bytes().all(|v| v.is_ascii_hexdigit()),
@@ -194,16 +182,19 @@ impl Login {
         }
     }
     pub async fn recipient(&self) -> Result<Key> {
-        let file = self
-            .file(INBOX, RECEIVER)
+        let revision = self
+            .revision(INBOX, RECEIVER)
             .await?
             .context("先在个人 Windows 或 Mac 启用汇总设备")?;
-        file.data.as_slice().try_into().context("用量公钥无效")
+        let bytes = self.blob(INBOX, &revision).await?;
+        bytes.as_slice().try_into().with_context(|| {
+            format!("接收公钥应为 32 字节，实际为 {} 字节", bytes.len())
+        })
     }
     pub async fn provision(&self, public: Key) -> Result<()> {
-        match self.file(INBOX, RECEIVER).await? {
-            Some(file) => ensure!(
-                file.data == public,
+        match self.revision(INBOX, RECEIVER).await? {
+            Some(revision) => ensure!(
+                self.blob(INBOX, &revision).await? == public,
                 "已有其他配对，未替换公钥。请核对个人配对口令。"
             ),
             None => {
@@ -221,4 +212,27 @@ fn decode(obj: &Object) -> Result<Vec<u8>> {
     let bytes = STANDARD.decode(obj.content.replace('\n', ""))?;
     ensure!(bytes.len() <= LIMIT, "用量文件过大");
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn use_raw_git_blob_even_if_contents_api_reencodes_bytes() -> Result<()> {
+        let original = [0xbf; 32];
+        let metadata: Revision = serde_json::from_value(serde_json::json!({
+            "sha": "abc",
+            "size": 32,
+            "encoding": "base64",
+            "content": STANDARD.encode([0xcc; 54])
+        }))?;
+        let blob = Object {
+            sha: metadata.sha,
+            encoding: "base64".into(),
+            content: format!("{}\n", STANDARD.encode(original)),
+        };
+        assert_eq!(decode(&blob)?, original);
+        Ok(())
+    }
 }
