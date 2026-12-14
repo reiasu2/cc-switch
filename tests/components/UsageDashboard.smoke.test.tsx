@@ -198,6 +198,95 @@ describe("UsageDashboard (smoke)", () => {
     client.clear();
   });
 
+  it("only copies the recovery code after an explicit personal-device confirmation", async () => {
+    const user = userEvent.setup();
+    const client = createTestQueryClient();
+    let copies = 0;
+    server.use(
+      http.post("http://tauri.local/device_sync_status", () =>
+        HttpResponse.json({
+          mode: "personal",
+          paired: true,
+          memory: true,
+          lastAt: 0,
+          message: "",
+        }),
+      ),
+      http.post("http://tauri.local/copy_device_recovery_code", () => {
+        copies++;
+        return HttpResponse.json(null);
+      }),
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <UsageDashboard sessionAutoSyncEnabled={false} />
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "设备同步" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.click(dialog.getByRole("button", { name: "导出恢复码" }));
+    expect(copies).toBe(0);
+    await user.click(dialog.getByRole("button", { name: "复制恢复码" }));
+    await vi.waitFor(() => expect(copies).toBe(1));
+    await vi.waitFor(() =>
+      expect(
+        dialog.queryByRole("button", { name: "复制恢复码" }),
+      ).not.toBeInTheDocument(),
+    );
+    client.clear();
+  });
+
+  it("imports with the original recovery code instead of deriving a new key", async () => {
+    const user = userEvent.setup();
+    const client = createTestQueryClient();
+    let sent: unknown;
+    server.use(
+      http.post("http://tauri.local/device_sync_status", () =>
+        HttpResponse.json({
+          mode: "off",
+          paired: false,
+          memory: false,
+          lastAt: 0,
+          message: "",
+        }),
+      ),
+      http.post(
+        "http://tauri.local/configure_device_sync",
+        async ({ request }) => {
+          sent = await request.json();
+          return HttpResponse.json(null);
+        },
+      ),
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <UsageDashboard sessionAutoSyncEnabled={false} />
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "设备同步" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.click(dialog.getByRole("button", { name: "导入恢复码" }));
+    expect(dialog.queryByLabelText(/相同的配对口令/)).not.toBeInTheDocument();
+    await user.type(dialog.getByLabelText("GitHub 细粒度令牌"), "test-only");
+    const input = dialog.getByLabelText("原设备的恢复码");
+    expect(input).toHaveAttribute("type", "password");
+    await user.type(input, "CCM1-example");
+    await user.click(dialog.getByRole("button", { name: "验证并导入" }));
+    await vi.waitFor(() =>
+      expect(sent).toEqual({
+        input: {
+          mode: "personal",
+          token: "test-only",
+          passphrase: "",
+          recoveryCode: "CCM1-example",
+          memory: false,
+          migrate: false,
+        },
+      }),
+    );
+    client.clear();
+  });
+
   it("configures the upload-only role without requesting a personal pairing secret", async () => {
     const client = createTestQueryClient();
     const user = userEvent.setup();
@@ -228,6 +317,7 @@ describe("UsageDashboard (smoke)", () => {
     await user.click(screen.getByRole("button", { name: "设备同步" }));
     const dialog = within(await screen.findByRole("dialog"));
     await user.click(dialog.getByRole("button", { name: /仅上传用量/ }));
+    expect(dialog.queryByText("换机恢复")).not.toBeInTheDocument();
     expect(dialog.getByText("cc-switch-usage-win2")).toBeInTheDocument();
     expect(dialog.queryByText("cc-switch-private")).not.toBeInTheDocument();
     await user.type(dialog.getByLabelText("GitHub 细粒度令牌"), "test-only");

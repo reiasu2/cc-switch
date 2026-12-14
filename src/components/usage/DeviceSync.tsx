@@ -6,6 +6,8 @@ import {
   MonitorSmartphone,
   RefreshCw,
   Check,
+  KeyRound,
+  Copy,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,6 +35,7 @@ type Setup =
       token: string;
       memory: boolean;
       passphrase: string;
+      recoveryCode?: string;
       migrate: boolean;
     }
   | { mode: "upload"; token: string };
@@ -51,10 +54,14 @@ export function DeviceSync({
   const [mode, setMode] = useState<"personal" | "upload">("personal");
   const [memory, setMemory] = useState(false);
   const [migrate, setMigrate] = useState(false);
+  const [recovery, setRecovery] = useState<"none" | "export" | "import">(
+    "none",
+  );
   const [error, setError] = useState("");
   const refresh = () =>
     client.invalidateQueries({ queryKey: ["multi-device-usage"] });
   const setup = async () => {
+    setRecovery("none");
     setError("");
     try {
       const v = await invoke<Status>("device_sync_status");
@@ -65,6 +72,19 @@ export function DeviceSync({
       setOpen(true);
     } catch (e) {
       toast.error(String(e));
+    }
+  };
+  const copyRecovery = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await invoke("copy_device_recovery_code");
+      setRecovery("none");
+      toast.success("恢复码已复制，请粘贴到 1Password 的安全笔记里");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
     }
   };
   const apply = async (input?: Setup) => {
@@ -80,7 +100,9 @@ export function DeviceSync({
           ? "本机已停止多设备同步"
           : input?.mode === "upload"
             ? "已上传本机用量"
-            : "设备同步完成",
+            : input?.mode === "personal" && input.recoveryCode
+              ? "恢复码已验证，已接入个人设备同步"
+              : "设备同步完成",
       );
     } catch (e) {
       if (open) setError(String(e));
@@ -95,7 +117,10 @@ export function DeviceSync({
   const button =
     "flex flex-1 flex-col items-start gap-1 rounded-control border p-3 text-left";
   const needsPassphrase =
-    status && !status.paired && status.mode !== "personal";
+    status &&
+    !status.paired &&
+    status.mode !== "personal" &&
+    recovery !== "import";
   return (
     <>
       {checked && (
@@ -147,6 +172,9 @@ export function DeviceSync({
                         memory,
                         migrate,
                         passphrase: String(form.get("passphrase") ?? ""),
+                        ...(recovery === "import"
+                          ? { recoveryCode: String(form.get("recoveryCode")) }
+                          : {}),
                       }
                     : { mode, token },
                 );
@@ -181,7 +209,11 @@ export function DeviceSync({
                       ? "border-fg-1 bg-subtle"
                       : "border-border",
                   )}
-                  onClick={() => setMode("upload")}
+                  onClick={() => {
+                    setMode("upload");
+                    setRecovery("none");
+                    setError("");
+                  }}
                 >
                   <span className="flex items-center gap-2 font-semibold">
                     <ArrowUpFromLine size={16} />
@@ -258,7 +290,80 @@ export function DeviceSync({
               </label>
               {mode === "personal" ? (
                 <>
-                  {status.paired && (
+                  {status.mode !== "upload" && (
+                    <section className="space-y-2 rounded-control border border-border p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-2 font-semibold">
+                          <KeyRound size={15} />
+                          换机恢复
+                        </span>
+                        <Button
+                          type="button"
+                          size="regular"
+                          variant="neutral"
+                          disabled={busy}
+                          onClick={() => {
+                            setError("");
+                            setRecovery(
+                              recovery !== "none"
+                                ? "none"
+                                : status.mode === "personal"
+                                  ? "export"
+                                  : "import",
+                            );
+                          }}
+                        >
+                          {recovery !== "none"
+                            ? "取消" + (recovery === "import" ? "导入" : "导出")
+                            : status.mode === "personal"
+                              ? "导出恢复码"
+                              : "导入恢复码"}
+                        </Button>
+                      </div>
+                      {recovery === "export" ? (
+                        <>
+                          <p className="text-caption text-fg-2">
+                            恢复码可解密个人用量和记忆摘要。请存入
+                            1Password，别发给他人。码中不含 GitHub 令牌。
+                          </p>
+                          <Button
+                            type="button"
+                            size="regular"
+                            variant="solid"
+                            disabled={busy}
+                            onClick={() => void copyRecovery()}
+                          >
+                            <Copy size={14} /> 复制恢复码
+                          </Button>
+                        </>
+                      ) : recovery === "import" ? (
+                        <label className="flex flex-col gap-2">
+                          <span>原设备的恢复码</span>
+                          <input
+                            className={field}
+                            name="recoveryCode"
+                            type="password"
+                            autoComplete="off"
+                            spellCheck={false}
+                            required
+                            aria-label="原设备的恢复码"
+                            placeholder="CCM1-…"
+                          />
+                          <span className="text-caption text-fg-2">
+                            使用同一 GitHub
+                            账号的令牌。更换同系统电脑时，请先停止旧机同步。仅恢复已同步的汇总和密钥，不含聊天原文。
+                          </span>
+                        </label>
+                      ) : (
+                        <p className="text-caption text-fg-2">
+                          {status.mode === "personal"
+                            ? "换机前保存恢复码。GitHub 令牌可重新创建。"
+                            : "已有恢复码时，可直接使用原配对密钥。"}
+                        </p>
+                      )}
+                    </section>
+                  )}
+                  {status.paired && recovery !== "import" && (
                     <p className="text-caption text-fg-2">
                       使用原有个人配对密钥，无需重新填写口令。
                     </p>
@@ -356,7 +461,9 @@ export function DeviceSync({
                   {busy
                     ? "正在连接…"
                     : mode === "personal"
-                      ? "开启汇总"
+                      ? recovery === "import"
+                        ? "验证并导入"
+                        : "开启汇总"
                       : "同意并上传用量"}
                 </Button>
               </div>

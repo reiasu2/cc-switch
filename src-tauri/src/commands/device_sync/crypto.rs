@@ -64,6 +64,29 @@ pub(super) fn local_bytes(data: &[u8], _: bool) -> Result<Vec<u8>> {
     Ok(data.to_vec())
 }
 
+const RECOVERY_PREFIX: &str = "CCM1-";
+
+pub(super) fn recovery_code(key: &Key) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use sha2::{Digest, Sha256};
+    let sum = Sha256::digest(key);
+    let payload = URL_SAFE_NO_PAD.encode([key.as_slice(), &sum[..5]].concat());
+    format!("{RECOVERY_PREFIX}{payload}")
+}
+
+pub(super) fn recover(code: &str) -> Result<Key> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let code = code.trim();
+    let bytes = code
+        .strip_prefix(RECOVERY_PREFIX)
+        .filter(|s| s.len() == 50)
+        .and_then(|s| URL_SAFE_NO_PAD.decode(s).ok())
+        .ok_or_else(|| anyhow!("恢复码格式不正确，请完整复制 CCM1- 开头的恢复码"))?;
+    let key: Key = bytes[..32].try_into()?;
+    ensure!(recovery_code(&key) == code, "恢复码校验失败，请重新复制");
+    Ok(key)
+}
+
 fn cipher(key: &Key) -> Result<aead::LessSafeKey> {
     Ok(aead::LessSafeKey::new(
         aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| anyhow!("密钥无效"))?,
@@ -146,6 +169,22 @@ pub(super) fn unwrap_report(secret: Key, blob: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovery_code_preserves_both_private_and_inbox_keys() -> Result<()> {
+        let key = [0xe7; 32];
+        let mut code = recovery_code(&key);
+        let restored = recover(&format!("  {code}\n"))?;
+        let private = seal(&key, b"mac-live.bin", b"usage")?;
+        assert_eq!(open(&restored, b"mac-live.bin", &private)?, b"usage");
+        let report = wrap(public(inbox_secret(&key)), b"third")?;
+        assert_eq!(unwrap_report(inbox_secret(&restored), &report)?, b"third");
+        code.replace_range(6..7, "A");
+        assert!(recover(&code).is_err());
+        assert!(recover(&code[..51]).is_err());
+        assert!(recover("not-a-recovery-code").is_err());
+        Ok(())
+    }
+
     #[test]
     fn only_paired_devices_can_open_reports() -> Result<()> {
         let master = [6; 32];

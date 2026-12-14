@@ -12,7 +12,7 @@ const RECEIVER: &str = "receiver-v1.pub";
 // The default branch is reserved for the repository overview.
 const DATA_BRANCH: &str = "main";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Login {
     pub owner: String,
     token: String,

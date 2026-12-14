@@ -58,6 +58,30 @@ pub(super) struct Report {
 }
 
 impl Report {
+    // Keep the fuller snapshot for overlapping hours. A local daily rollup and
+    // the old hourly detail for the same period must never both count.
+    pub fn carry_over(&mut self, previous: Report) {
+        use std::collections::BTreeMap;
+        let mut days = BTreeMap::new();
+        for row in previous.rows.into_iter().chain(self.rows.drain(..)) {
+            let hours = days
+                .entry((row.d, row.a.clone(), row.m.clone()))
+                .or_insert_with(BTreeMap::<String, Row>::new);
+            if hours.get(&row.h).is_none_or(|old| old.n <= row.n) {
+                hours.insert(row.h.clone(), row);
+            }
+        }
+        for mut hours in days.into_values() {
+            if let Some(daily) = hours.remove("") {
+                if daily.n > hours.values().map(|v| v.n).sum::<u64>() || hours.is_empty() {
+                    self.rows.push(daily);
+                    continue;
+                }
+            }
+            self.rows.extend(hours.into_values());
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.at > 0 && self.at <= Utc::now().timestamp() + 1200,
@@ -230,6 +254,25 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovery_retains_unmatched_usage_without_double_counting() -> Result<()> {
+        let row = |hour: &str, n: u64| -> Result<Row> {
+            Ok(serde_json::from_value(serde_json::json!({
+                "d":"2025-01-01","h":hour,"a":"codex","m":"x","n":n,"ok":n,
+                "i":n,"o":0,"r":0,"w":0,"usd":0
+            }))?)
+        };
+        let mut current = Report { at: 20, rows: vec![row("10", 2)?, row("11", 4)?] };
+        current.carry_over(Report { at: 10, rows: vec![row("09", 3)?, row("10", 5)?] });
+        assert_eq!(current.rows.iter().map(|x| x.n).sum::<u64>(), 12);
+        current.carry_over(Report { at: 10, rows: vec![row("", 12)?] });
+        assert_eq!(current.rows.len(), 3);
+        let mut fresh = Report { at: 21, rows: vec![] };
+        fresh.carry_over(current);
+        assert_eq!(fresh.rows.len(), 3);
+        fresh.validate()
+    }
+
     #[test]
     fn query_emits_hourly_metrics_and_no_request_identifiers() -> Result<()> {
         let db = Connection::open_in_memory()?;

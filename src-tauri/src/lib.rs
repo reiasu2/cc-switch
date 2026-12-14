@@ -1905,6 +1905,7 @@ pub fn run() {
             // Usage statistics
             commands::device_sync::get_device_usage,
             commands::device_sync::device_sync_status,
+            commands::device_sync::copy_device_recovery_code,
             commands::device_sync::configure_device_sync,
             commands::device_sync::sync_device_usage,
             commands::get_usage_summary,

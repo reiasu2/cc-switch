@@ -74,10 +74,10 @@ jobs:
             git push origin HEAD:refs/heads/multi-device
           fi
           test "$(jq -r .version src-tauri/tauri.conf.json)" = "$version"
-          # Multi has two patch releases after the initial upstream-based build.
+          # Multi has three patch releases after the initial upstream-based build.
           # Keep the upstream version in source control for future merges.
           echo "upstream=$version" >> "$GITHUB_OUTPUT"
-          version="${version%.*}.$(( ${version##*.} + 2 ))"
+          version="${version%.*}.$(( ${version##*.} + 3 ))"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           source=$(git rev-parse HEAD)
@@ -89,7 +89,7 @@ jobs:
             git merge-base --is-ancestor "$source" HEAD
             git diff --quiet "$source" HEAD -- . ':(exclude).github/workflows/multi-device.yml'
             gh api "$run/jobs" --jq '.jobs[] | select(.conclusion=="success") | .name' > "$RUNNER_TEMP/verified-jobs"
-            for job in 'windows-2022, win-x64' 'windows-2022, native-tests' 'macos-15, aarch64-apple-darwin' 'macos-15, x86_64-apple-darwin'; do
+            for job in 'windows-2022, win-x64' 'windows-2022, native-tests' 'macos-15, aarch64-apple-darwin' 'macos-15-intel, x86_64-apple-darwin'; do
               grep -Fxq "build ($job)" "$RUNNER_TEMP/verified-jobs"
             done
           fi
@@ -109,7 +109,7 @@ jobs:
           - { os: windows-2022, arch: win-x64 }
           - { os: windows-2022, arch: native-tests }
           - { os: macos-15, arch: aarch64-apple-darwin }
-          - { os: macos-15, arch: x86_64-apple-darwin }
+          - { os: macos-15-intel, arch: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 85
     steps:
@@ -202,8 +202,8 @@ jobs:
     if: >-
       !cancelled() && needs.sync.result == 'success' && needs.sync.outputs.build == 'true' &&
       (needs.build.result == 'success' || (inputs.artifact_run && needs.build.result == 'skipped'))
-    # Packaging existing binaries can use the Intel pool when ARM runners are busy.
-    runs-on: ${{ inputs.artifact_run && 'macos-15-intel' || 'macos-15' }}
+    # Universal packaging does not require another ARM runner.
+    runs-on: macos-15-intel
     permissions:
       contents: write
       actions: read
@@ -268,4 +268,4 @@ jobs:
           fi
           test "$actual" = "$SOURCE"
           shasum -a 256 -c SHA256SUMS.txt
-          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${UPSTREAM}。修复接收公钥读取，所有设备固定读写 main 数据分支，默认分支可独立用于仓库说明。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"
+          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${UPSTREAM}。支持导出及导入个人恢复码。更换同系统设备前，请先导出恢复码并停止旧机同步。恢复码不含 GitHub 令牌和聊天原文。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"

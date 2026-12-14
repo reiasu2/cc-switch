@@ -48,6 +48,9 @@ enum Role {
         login: Login,
         key: Key,
         memory: bool,
+        // Immutable live blob from the old computer, retained across restarts.
+        #[serde(default)]
+        recovered_from: Option<String>,
     },
     Upload {
         login: Login,
@@ -113,18 +116,55 @@ pub(crate) fn device_sync_status() -> Result<Status, String> {
     })
 }
 
-fn personal_key(login: &Login, passphrase: &str) -> Result<Key> {
-    if let Some(Role::Personal {
-        key, login: old, ..
-    }) = Role::read()?
-    {
-        if old.owner == login.owner && passphrase.is_empty() {
-            return Ok(key);
+fn export_code(role: Option<Role>) -> Result<String> {
+    let Some(Role::Personal { key, .. }) = role else {
+        anyhow::bail!("只有已连接的个人汇总设备可以导出恢复码")
+    };
+    Ok(crypto::recovery_code(&key))
+}
+
+#[tauri::command]
+pub(crate) async fn copy_device_recovery_code(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("请在主窗口导出恢复码".into());
+    }
+    let _guard = SYNC.lock().await;
+    tauri::async_runtime::spawn_blocking(|| -> Result<()> {
+        let code = export_code(Role::read()?)?;
+        let mut clipboard = arboard::Clipboard::new().context("无法访问系统剪贴板")?;
+        let set = clipboard.set();
+        #[cfg(windows)]
+        let set = {
+            use arboard::SetExtWindows;
+            set.exclude_from_monitoring().exclude_from_history().exclude_from_cloud()
+        };
+        #[cfg(target_os = "macos")]
+        let set = {
+            use arboard::SetExtApple;
+            set.exclude_from_history()
+        };
+        set.text(code).context("无法复制恢复码")?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| "恢复码复制任务失败".to_string())?
+    .map_err(|e| e.to_string())
+}
+
+fn personal_key(
+    login: &Login,
+    passphrase: &str,
+    previous: Option<Role>,
+) -> Result<(Key, Option<String>)> {
+    if let Some(Role::Personal { key, login: old, recovered_from, .. }) = previous {
+        if old.owner.eq_ignore_ascii_case(&login.owner) && passphrase.is_empty() {
+            return Ok((key, recovered_from));
         }
     }
     if passphrase.is_empty() && pair_path().is_file() {
         let bytes = local_bytes(&fs::read(pair_path())?, false)?;
-        return bytes.as_slice().try_into().context("已有配对数据不可读");
+        let key = bytes.as_slice().try_into().context("已有配对数据不可读")?;
+        return Ok((key, None));
     }
     ensure!(
         passphrase.chars().count() >= 12,
@@ -138,7 +178,7 @@ fn personal_key(login: &Login, passphrase: &str) -> Result<Key> {
         passphrase.as_bytes(),
         &mut key,
     );
-    Ok(key)
+    Ok((key, None))
 }
 
 #[derive(Deserialize)]
@@ -148,6 +188,8 @@ pub(crate) enum Setup {
     Personal {
         token: String,
         passphrase: String,
+        #[serde(rename = "recoveryCode")]
+        recovery_code: Option<String>,
         memory: bool,
         migrate: bool,
     },
@@ -159,6 +201,7 @@ pub(crate) enum Setup {
 async fn setup(input: Setup) -> Result<()> {
     let mut guard = SYNC.lock().await;
     let mut changes = Changes::default();
+    let restoring = matches!(&input, Setup::Personal { recovery_code: Some(_), .. });
     let generation = GENERATION.load(Ordering::Relaxed);
     let role = match input {
         Setup::Off => {
@@ -186,12 +229,19 @@ async fn setup(input: Setup) -> Result<()> {
         Setup::Personal {
             token,
             passphrase,
+            recovery_code,
             memory: include,
             migrate: take_over,
         } => {
+            let previous = Role::read()?;
+            if recovery_code.is_some() {
+                ensure!(previous.is_none(), "请先停止本机同步，再导入恢复码");
+                ensure!(passphrase.is_empty(), "恢复码和配对口令只能选一种");
+            }
+            let restored_key = recovery_code.as_deref().map(crypto::recover).transpose()?;
             let login = if token.is_empty() {
-                match Role::read()? {
-                    Some(Role::Personal { login, .. }) => login,
+                match &previous {
+                    Some(Role::Personal { login, .. }) => login.clone(),
                     _ => anyhow::bail!("请填写个人设备的细粒度令牌"),
                 }
             } else {
@@ -199,21 +249,31 @@ async fn setup(input: Setup) -> Result<()> {
             };
             login.verify(PRIVATE).await?;
             login.verify(INBOX).await?;
-            let key = personal_key(&login, &passphrase)?;
-            login
-                .provision(crypto::public(crypto::inbox_secret(&key)))
-                .await?;
+            let (key, recovered_from) = if let Some(key) = restored_key {
+                // Recovery is read-only until all existing snapshots can be opened.
+                ensure!(
+                    login.recipient().await? == crypto::public(crypto::inbox_secret(&key)),
+                    "恢复码与已有配对不匹配，请核对 GitHub 账号和恢复码"
+                );
+                let revision = login.revision(PRIVATE, &format!("{LOCAL}-live.bin")).await?;
+                (key, revision)
+            } else {
+                let pair = personal_key(&login, &passphrase, previous)?;
+                login.provision(crypto::public(crypto::inbox_secret(&pair.0))).await?;
+                pair
+            };
             let mut view = Screen::current();
-            let report = local_report().await?;
-            let summary = if include { Some(memory()?.0) } else { None };
-            Stream {
+            let local = Stream {
                 client: &login,
                 device: LOCAL,
                 key,
+            };
+            let summary = if include { Some(memory()?.0) } else { None };
+            changes.memory_hash = summary.as_ref().map(|s| Sha256::digest(s.as_bytes()).into());
+            let (report, summary) = local_snapshot(&local, recovered_from.as_deref(), summary).await?;
+            if restored_key.is_none() {
+                local.publish(&mut changes, &report, summary.as_deref()).await?;
             }
-            .publish(&mut changes, &report, summary.as_deref())
-            .await?;
-            changes.memory_hash = summary.map(|s| Sha256::digest(s.as_bytes()).into());
             view.put(LOCAL, report)?;
             Stream {
                 client: &login,
@@ -234,6 +294,7 @@ async fn setup(input: Setup) -> Result<()> {
                 login,
                 key,
                 memory: include,
+                recovered_from,
             };
             role.save()?;
             if take_over && pair_path().is_file() {
@@ -245,7 +306,7 @@ async fn setup(input: Setup) -> Result<()> {
     if matches!(role, Role::Upload { .. }) {
         role.save()?
     }
-    changes.generation = Some(generation);
+    changes.generation = (!restoring).then_some(generation);
     changes.save()?;
     *guard = Some(changes);
     Ok(())
@@ -267,6 +328,23 @@ pub(crate) async fn configure_device_sync(input: Setup) -> Result<(), String> {
 
 async fn local_report() -> Result<Report> {
     tauri::async_runtime::spawn_blocking(collect).await?
+}
+
+async fn local_snapshot(
+    stream: &Stream<'_>,
+    recovered_from: Option<&str>,
+    mut summary: Option<String>,
+) -> Result<(Report, Option<String>)> {
+    let mut report = local_report().await?;
+    if let Some(revision) = recovered_from {
+        let missing_summary = summary.as_deref() == Some("");
+        let (old, memo) = stream.snapshot(revision, missing_summary).await?;
+        report.carry_over(old);
+        if missing_summary {
+            summary = memo;
+        }
+    }
+    Ok((report, summary))
 }
 
 async fn cycle(force: bool) -> Result<bool> {
@@ -301,6 +379,7 @@ async fn cycle(force: bool) -> Result<bool> {
             login,
             key,
             memory: include,
+            recovered_from,
         } => {
             let summary = if include { Some(memory()?.0) } else { None };
             let hash = summary
@@ -323,14 +402,10 @@ async fn cycle(force: bool) -> Result<bool> {
             let own = async {
                 login.verify(PRIVATE).await?;
                 if changed {
-                    let report = local_report().await?;
-                    Stream {
-                        client: &login,
-                        device: LOCAL,
-                        key,
-                    }
-                    .publish(changes, &report, summary.as_deref())
-                    .await?;
+                    let local = Stream { client: &login, device: LOCAL, key };
+                    let (report, summary) =
+                        local_snapshot(&local, recovered_from.as_deref(), summary).await?;
+                    local.publish(changes, &report, summary.as_deref()).await?;
                     changes.save()?;
                     view.put(LOCAL, report)?;
                     changes.generation = Some(generation);
@@ -400,4 +475,21 @@ pub(crate) async fn get_device_usage() -> Result<Option<String>, String> {
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_export_requires_a_personal_key() -> Result<()> {
+        let login = || serde_json::from_str::<Login>(r#"{"owner":"test","token":"not-a-token"}"#);
+        assert!(export_code(None).is_err());
+        assert!(export_code(Some(Role::Upload { login: login()?, recipient: [1; 32] })).is_err());
+        let key = [7u8; 32];
+        let old = serde_json::json!({"Personal":{"login":login()?,"key":key,"memory":true}});
+        let role = serde_json::from_value::<Role>(old)?;
+        assert_eq!(crypto::recover(&export_code(Some(role))?)?, [7; 32]);
+        Ok(())
+    }
 }

@@ -205,6 +205,30 @@ impl Stream<'_> {
         atomic_write_private(&path, &[sha.as_bytes(), bytes.as_slice()].concat())?;
         Ok(plain)
     }
+    pub async fn snapshot(&self, revision: &str, memory: bool) -> Result<(Report, Option<String>)> {
+        let live: Live = serde_json::from_slice(&self.cached("live", revision).await?)?;
+        ensure!(
+            self.repo() != INBOX || live.memory.is_none(),
+            "仅上传设备发来了非用量字段"
+        );
+        let mut rows = vec![];
+        for (part, sha) in [("history", live.history), ("today", live.earlier)] {
+            if !sha.is_empty() {
+                let data = self.cached(part, &sha).await?;
+                rows.extend(serde_json::from_slice::<Vec<Row>>(&data)?);
+            }
+        }
+        rows.extend(live.now.rows);
+        let report = Report { at: live.now.at, rows };
+        report.validate()?;
+        let summary = match (memory, live.memory) {
+            (true, Some(sha)) => Some(String::from_utf8(self.cached("memo", &sha).await?)?),
+            (true, None) => Some(String::new()),
+            _ => None,
+        };
+        Ok((report, summary))
+    }
+
     pub async fn receive(
         &self,
         cache: &mut Changes,
@@ -223,34 +247,10 @@ impl Stream<'_> {
         if cache.received.get(&name) == Some(&revision) {
             return Ok(false);
         }
-        let blob = self.client.blob(self.repo(), &revision).await?;
-        let live: Live = serde_json::from_slice(&self.decrypt(&name, &blob)?)?;
-        ensure!(
-            self.repo() != INBOX || live.memory.is_none(),
-            "仅上传设备发来了非用量字段"
-        );
-        let mut rows = vec![];
-        for (part, sha) in [("history", live.history), ("today", live.earlier)] {
-            if !sha.is_empty() {
-                let data = self.cached(part, &sha).await?;
-                rows.extend(serde_json::from_slice::<Vec<Row>>(&data)?);
-            }
-        }
-        rows.extend(live.now.rows);
-        view.put(
-            self.device,
-            Report {
-                at: live.now.at,
-                rows,
-            },
-        )?;
-        if memory {
-            let bytes = if let Some(sha) = live.memory {
-                self.cached("memo", &sha).await?
-            } else {
-                vec![]
-            };
-            data::save_memory(std::str::from_utf8(&bytes)?)?;
+        let (report, summary) = self.snapshot(&revision, memory).await?;
+        view.put(self.device, report)?;
+        if let Some(summary) = summary {
+            data::save_memory(&summary)?;
         }
         cache.received.insert(name, revision);
         Ok(true)
