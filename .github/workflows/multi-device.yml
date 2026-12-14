@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: multi-stable
+  group: ${{ inputs.artifact_run && 'multi-stable-repack' || 'multi-stable' }}
   cancel-in-progress: false
 
 jobs:
@@ -26,6 +26,7 @@ jobs:
       upstream: ${{ steps.stable.outputs.upstream }}
       sha: ${{ steps.stable.outputs.sha }}
       build: ${{ steps.stable.outputs.build }}
+      rebuild_arm: ${{ steps.stable.outputs.rebuild_arm }}
       source: ${{ steps.stable.outputs.source }}
     steps:
       - uses: actions/checkout@v6
@@ -84,14 +85,17 @@ jobs:
           if [[ -n "$ARTIFACT_RUN" ]]; then
             [[ "$ARTIFACT_RUN" =~ ^[0-9]+$ ]]
             run="repos/$GITHUB_REPOSITORY/actions/runs/$ARTIFACT_RUN"
-            source=$(gh api "$run" --jq 'select(.path==".github/workflows/multi-device.yml" and .head_branch=="multi-device" and .head_repository.full_name=="reiasu2/cc-switch" and .status=="completed") | .head_sha')
+            source=$(gh api "$run" --jq 'select(.path==".github/workflows/multi-device.yml" and .head_branch=="multi-device" and .head_repository.full_name=="reiasu2/cc-switch" and (.status=="completed" or .status=="in_progress")) | .head_sha')
             [[ "$source" =~ ^[0-9a-f]{40}$ ]]
             git merge-base --is-ancestor "$source" HEAD
             git diff --quiet "$source" HEAD -- . ':(exclude).github/workflows/multi-device.yml'
             gh api "$run/jobs" --jq '.jobs[] | select(.conclusion=="success") | .name' > "$RUNNER_TEMP/verified-jobs"
-            for job in 'windows-2022, win-x64' 'windows-2022, native-tests' 'macos-15, aarch64-apple-darwin' 'macos-15-intel, x86_64-apple-darwin'; do
+            for job in 'windows-2022, win-x64' 'windows-2022, native-tests'; do
               grep -Fxq "build ($job)" "$RUNNER_TEMP/verified-jobs"
             done
+            if ! grep -Eq '^build \(macos-15(-intel)?, aarch64-apple-darwin\)$' "$RUNNER_TEMP/verified-jobs"; then
+              echo "rebuild_arm=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
           echo "source=$source" >> "$GITHUB_OUTPUT"
           if gh release view "multi-v$version" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false; then
@@ -101,15 +105,18 @@ jobs:
           fi
   build:
     needs: sync
-    if: needs.sync.outputs.build == 'true' && !inputs.artifact_run
+    if: needs.sync.outputs.build == 'true' && (!inputs.artifact_run || needs.sync.outputs.rebuild_arm == 'true')
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: windows-2022, arch: win-x64 }
-          - { os: windows-2022, arch: native-tests }
-          - { os: macos-15, arch: aarch64-apple-darwin }
-          - { os: macos-15-intel, arch: x86_64-apple-darwin }
+        # The Intel image has both macOS SDK targets, even when ARM capacity is exhausted.
+        include: >-
+          ${{ fromJSON(inputs.artifact_run &&
+              '[{"os":"macos-15-intel","arch":"aarch64-apple-darwin"}]' ||
+              '[{"os":"windows-2022","arch":"win-x64"},
+                {"os":"windows-2022","arch":"native-tests"},
+                {"os":"macos-15-intel","arch":"aarch64-apple-darwin"},
+                {"os":"macos-15-intel","arch":"x86_64-apple-darwin"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 85
     steps:
@@ -208,12 +215,28 @@ jobs:
       contents: write
       actions: read
     steps:
+      # Verify the Intel result here so the missing ARM build can run in parallel.
+      - name: Verify the Intel build from the original run
+        if: inputs.artifact_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORIGINAL_RUN: ${{ inputs.artifact_run }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL_RUN/jobs" \
+            --jq '.jobs[] | select(.conclusion=="success") | .name' \
+            | grep -Fx 'build (macos-15-intel, x86_64-apple-darwin)'
       - uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.artifact_run || github.run_id }}
           pattern: multi-*
           merge-multiple: true
+          path: out
+      - uses: actions/download-artifact@v8
+        if: needs.sync.outputs.rebuild_arm == 'true'
+        with:
+          name: multi-aarch64-apple-darwin
           path: out
       - name: Assemble the universal app and verify both architectures
         working-directory: out
