@@ -202,7 +202,8 @@ jobs:
     if: >-
       !cancelled() && needs.sync.result == 'success' && needs.sync.outputs.build == 'true' &&
       (needs.build.result == 'success' || (inputs.artifact_run && needs.build.result == 'skipped'))
-    runs-on: macos-15
+    # Packaging existing binaries can use the Intel pool when ARM runners are busy.
+    runs-on: ${{ inputs.artifact_run && 'macos-15-intel' || 'macos-15' }}
     permissions:
       contents: write
       actions: read
