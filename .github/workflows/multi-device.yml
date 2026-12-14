@@ -204,6 +204,25 @@ jobs:
           codesign --force --deep -s - "$app"
           codesign --verify --strict --deep "$app"
           ditto -c -k --sequesterRsrc --keepParent "$app" "CC-Switch-Multi-${{ needs.sync.outputs.version }}-macOS-universal.zip"
+      - name: Calculate package checksums
+        working-directory: out
+        env:
+          VERSION: ${{ needs.sync.outputs.version }}
+        run: |
+          set -euo pipefail
+          win="CC-Switch-Multi-$VERSION-Windows-x64.msi"
+          mac="CC-Switch-Multi-$VERSION-macOS-universal.zip"
+          test -s "$win" && test -s "$mac"
+          shasum -a 256 "$win" "$mac" > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: checked-installers
+          path: |
+            out/CC-Switch-Multi-*.msi
+            out/CC-Switch-Multi-*-macOS-universal.zip
+            out/SHA256SUMS.txt
+          retention-days: 3
+          if-no-files-found: error
       - name: Release both platforms together
         working-directory: out
         env:
@@ -216,6 +235,12 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/multi-device" --jq .commit.sha)" = "$SHA"
           win="CC-Switch-Multi-$VERSION-Windows-x64.msi"
           mac="CC-Switch-Multi-$VERSION-macOS-universal.zip"
-          test -s "$win" && test -s "$mac"
-          shasum -a 256 "$win" "$mac" > SHA256SUMS.txt
-          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${VERSION}。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"
+          tag="multi-v$VERSION"
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq ".[] | select(.ref==\"refs/tags/$tag\") | .object.sha")
+          if [[ -z "$actual" ]]; then
+            test "$SOURCE" = "$SHA"
+            actual=$(gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$SOURCE" --jq .object.sha)
+          fi
+          test "$actual" = "$SOURCE"
+          shasum -a 256 -c SHA256SUMS.txt
+          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${VERSION}。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"
